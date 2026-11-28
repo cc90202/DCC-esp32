@@ -81,7 +81,8 @@ const _: () = assert!(
 struct PacketMeta {
     cutout: CutoutMode,
     target_address: Option<DccAddress>,
-    pom_request_id: u32,
+    // POM cutouts carry a request id; telemetry cutouts can carry a probe id.
+    capture_id: u32,
     logon: LogonCommand,
 }
 
@@ -90,7 +91,7 @@ impl PacketMeta {
         Self {
             cutout: CutoutMode::None,
             target_address: None,
-            pom_request_id: 0,
+            capture_id: 0,
             logon: LogonCommand::None,
         }
     }
@@ -264,6 +265,7 @@ pub(crate) fn submit_packet(
     target_address: Option<DccAddress>,
     pom_request_id: Option<PomRequestId>,
     logon: LogonCommand,
+    #[cfg(feature = "dcc-a")] probe_id: u32,
 ) {
     debug_assert!(
         data.len() <= MAX_DATA_PULSES,
@@ -295,9 +297,13 @@ pub(crate) fn submit_packet(
         packet.meta = PacketMeta {
             cutout,
             target_address,
-            pom_request_id: pom_request_id.map_or(0, PomRequestId::value),
+            capture_id: pom_request_id.map_or(0, PomRequestId::value),
             logon,
         };
+        #[cfg(feature = "dcc-a")]
+        if cutout == CutoutMode::Telemetry {
+            packet.meta.capture_id = probe_id;
+        }
         packet.dcc_duration_us = dcc_duration_us;
     }
 
@@ -392,8 +398,14 @@ fn rmt_interrupt() {
                     pkt.meta.cutout,
                     CutoutMode::PomWrite | CutoutMode::PomRead
                 )
-                .then(|| PomRequestId::new(pkt.meta.pom_request_id)),
+                .then(|| PomRequestId::new(pkt.meta.capture_id)),
                 logon: pkt.meta.logon,
+                #[cfg(feature = "dcc-a")]
+                probe_id: if pkt.meta.cutout == CutoutMode::Telemetry {
+                    pkt.meta.capture_id
+                } else {
+                    0
+                },
             })
         } else {
             false

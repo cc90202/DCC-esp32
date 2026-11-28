@@ -206,3 +206,37 @@ pub(crate) mod timing {
         }
     }
 }
+
+/// Encode an observation for the scheduler. Zero denotes missing evidence.
+/// Only the end of channel 2 can certify silence, but a falling edge is
+/// evidence even when the timer aborts the remainder of the cutout.
+#[cfg(all(feature = "dcc-a", any(test, target_arch = "riscv32")))]
+#[inline(always)]
+pub(crate) const fn probe_observation(id: u32, baseline: u32, count: u32, complete: bool) -> u32 {
+    if baseline == u32::MAX || id == 0 {
+        return 0;
+    }
+    let active = baseline != count;
+    if active || complete {
+        (id << 1) | active as u32
+    } else {
+        0
+    }
+}
+
+#[cfg(all(feature = "dcc-a", test))]
+mod probe_tests {
+    use super::probe_observation;
+
+    #[test]
+    fn silence_requires_a_baseline_and_both_channels() {
+        assert_eq!(probe_observation(1, 45, 45, true), 2);
+        assert_eq!(probe_observation(1, 45, 45, false), 0);
+        assert_eq!(probe_observation(1, u32::MAX, 0, true), 0);
+        assert_eq!(probe_observation(0, 45, 46, true), 0);
+        for complete in [false, true] {
+            assert_eq!(probe_observation(1, 45, 46, complete), 3);
+            assert_eq!(probe_observation(1, 32766, 0, complete), 3);
+        }
+    }
+}

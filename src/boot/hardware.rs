@@ -75,6 +75,7 @@ pub(super) fn initialize_dcc_rmt(
 pub(super) fn initialize_railcom_receiver(
     uart1: esp_hal::peripherals::UART1<'static>,
     rx_pin: esp_hal::peripherals::GPIO5<'static>,
+    #[cfg(feature = "dcc-a")] pcnt: esp_hal::peripherals::PCNT<'static>,
 ) -> Result<UartRx<'static, esp_hal::Async>, BootError> {
     // The LM339 front end is open-collector with a 1 k pull-up to 3.3 V: the
     // line idles HIGH and is pulled LOW while the decoder sinks current, which
@@ -86,6 +87,31 @@ pub(super) fn initialize_railcom_receiver(
     let mut rx_pin = Flex::new(rx_pin);
     rx_pin.apply_input_config(&InputConfig::default().with_pull(Pull::Up));
     let rx_pin = rx_pin.peripheral_input();
+    #[cfg(feature = "dcc-a")]
+    {
+        use esp_hal::pcnt::{
+            Pcnt,
+            channel::{CtrlMode, EdgeMode},
+            unit::Unit,
+        };
+        // Keep the unit and its peripheral clock guard for the life of the receiver.
+        static COUNTER: static_cell::StaticCell<Unit<'static, 0>> = static_cell::StaticCell::new();
+        let counter = COUNTER.init(Pcnt::new(pcnt).unit0);
+        counter.channel0.set_edge_signal(rx_pin.clone());
+        counter
+            .channel0
+            .set_ctrl_mode(CtrlMode::Keep, CtrlMode::Keep);
+        counter
+            .channel0
+            .set_input_mode(EdgeMode::Increment, EdgeMode::Hold);
+        // Keep counting across cutouts, with a modulus larger than the number
+        // of possible detector edges in one response window.
+        counter
+            .set_high_limit(Some(i16::MAX))
+            .map_err(|_| CriticalHardwareInit::RailcomUart)?;
+        counter.clear();
+        counter.resume();
+    }
     UartRx::new(uart1, railcom_uart_rx_config())
         .map_err(|error| {
             defmt::error!("boot: RailCom UART configuration failed: {:?}", error);

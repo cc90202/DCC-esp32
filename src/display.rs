@@ -180,6 +180,7 @@ impl DisplayModel {
                 addresses: heapless::Vec::new(),
                 conflicts: heapless::Vec::new(),
                 failed: 0,
+                probe_blocked: false,
             },
             #[cfg(feature = "dcc-a")]
             new_loco: None,
@@ -262,6 +263,10 @@ impl DisplayModel {
         use core::fmt::Write;
 
         let mut row = RowText::new();
+        if self.logon.probe_blocked {
+            let _ = row.push_str("DCC-A off: RailCom");
+            return Some(row);
+        }
         if let Some((address, _)) = self.new_loco {
             let _ = write!(row, "New loco: {address}");
             return Some(row);
@@ -804,6 +809,7 @@ mod tests {
                 addresses: heapless::Vec::from_slice(addresses).unwrap(),
                 conflicts: heapless::Vec::from_slice(conflicts).unwrap(),
                 failed,
+                probe_blocked: false,
             }));
             model
         }
@@ -882,6 +888,16 @@ mod tests {
             }));
 
             assert_eq!(model.loco_row(), "Locos: 3");
+        }
+
+        #[test]
+        fn the_faulty_decoder_reason_fits_the_display() {
+            let mut model = model_with(&[], &[], 0);
+            model.apply(DisplayEvent::LogonStatus(LogonStatus {
+                probe_blocked: true,
+                ..LogonStatus::default()
+            }));
+            assert_eq!(model.notice_row().as_deref(), Some("DCC-A off: RailCom"));
         }
 
         #[test]

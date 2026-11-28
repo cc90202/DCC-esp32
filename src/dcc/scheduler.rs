@@ -41,6 +41,8 @@ pub(crate) mod channels;
 mod core;
 #[cfg(all(feature = "dcc-a", any(test, target_arch = "riscv32")))]
 mod logon;
+#[cfg(all(feature = "dcc-a", any(test, target_arch = "riscv32")))]
+mod probe;
 #[cfg(any(test, target_arch = "riscv32"))]
 mod railcom_discovery;
 mod railcom_policy;

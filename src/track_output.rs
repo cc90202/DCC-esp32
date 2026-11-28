@@ -120,6 +120,88 @@ type CutoutEventNotifyChannel = embassy_sync::channel::Channel<CriticalSectionRa
 #[cfg(target_arch = "riscv32")]
 static CUTOUT_EVENT_NOTIFY: CutoutEventNotifyChannel = CutoutEventNotifyChannel::new();
 
+#[cfg(feature = "dcc-a")]
+static PROBE_ID: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "dcc-a")]
+static PROBE_BASELINE: AtomicU32 = AtomicU32::new(u32::MAX);
+#[cfg(feature = "dcc-a")]
+static PROBE_RESULT: AtomicU32 = AtomicU32::new(0);
+// Preserve positive evidence even if a late capture and a retry both finish
+// while the scheduler is paused.
+#[cfg(feature = "dcc-a")]
+static PROBE_ACTIVITY: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "dcc-a")]
+pub(crate) fn take_probe_results() -> [u32; 2] {
+    let latest = PROBE_RESULT.swap(0, Ordering::AcqRel);
+    [PROBE_ACTIVITY.swap(0, Ordering::AcqRel), latest]
+}
+
+/// PCNT counts falling edges at the detector even if the UART rejects a frame.
+#[cfg(feature = "dcc-a")]
+#[inline(always)]
+fn detector_edges() -> u32 {
+    // SAFETY: boot owns PCNT unit 0 for the life of the receiver. Read-only snapshot.
+    let regs = unsafe { &*esp_hal::peripherals::PCNT::ptr() };
+    u32::from(regs.u_cnt(0).read().cnt().bits())
+}
+
+#[cfg(feature = "dcc-a")]
+#[inline(always)]
+fn invalidate_late_probe(cutout_start_deadline: u32) {
+    // A brake applied after the RCN-217 Tcs limit cannot certify a usable cutout.
+    if PROBE_ID.load(Ordering::Relaxed) != 0
+        && now_us().wrapping_sub(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Relaxed))
+            > cutout_start_deadline + (32 - CUTOUT_CONTROL_START_US)
+    {
+        PROBE_ID.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(feature = "dcc-a")]
+#[inline(always)]
+fn start_probe_capture() {
+    if PROBE_ID.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let reference = PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Relaxed);
+    // The observed cutout-entry break releases around 49 us. Arm after it
+    // settles but before the earliest channel-1 transmission.
+    wait_until_cutout_offset(reference + 64);
+    let count = detector_edges();
+    // SAFETY: read-only observation of the detector input shared with UART1.
+    let gpio = unsafe { &*esp_hal::peripherals::GPIO::ptr() };
+    let idle = gpio.in_().read().data_next().bits() & (1 << 5) != 0;
+    let elapsed = now_us().wrapping_sub(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Relaxed));
+    let baseline = if idle && elapsed < reference + 75 {
+        count
+    } else {
+        u32::MAX
+    };
+    PROBE_BASELINE.store(baseline, Ordering::Relaxed);
+}
+
+/// An interrupted window can prove activity, but can never prove silence.
+#[cfg(feature = "dcc-a")]
+#[inline(always)]
+fn finish_probe_capture(complete: bool) {
+    let id = PROBE_ID.load(Ordering::Relaxed);
+    if id == 0 {
+        return;
+    }
+    let baseline = PROBE_BASELINE.swap(u32::MAX, Ordering::Relaxed);
+    if baseline == u32::MAX || !TRACK_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let result = crate::cutout::probe_observation(id, baseline, detector_edges(), complete);
+    if result & 1 != 0 {
+        PROBE_ACTIVITY.store(result, Ordering::Release);
+    }
+    if result != 0 {
+        PROBE_RESULT.store(result, Ordering::Release);
+    }
+}
+
 static TRACK_ENABLED: AtomicBool = AtomicBool::new(false);
 static CUTOUT_STATE: AtomicU8 = AtomicU8::new(CutoutState::Idle as u8);
 static PENDING_CUTOUT_PACKET_SEQUENCE: AtomicU32 = AtomicU32::new(0);
@@ -471,6 +553,8 @@ pub(crate) struct CutoutRequest {
     pub target_address: Option<DccAddress>,
     pub pom_request_id: Option<PomRequestId>,
     pub logon: LogonCommand,
+    #[cfg(feature = "dcc-a")]
+    pub probe_id: u32,
 }
 
 /// Requests a physical empty cutout from the RMT packet-boundary ISR.
@@ -492,6 +576,8 @@ pub(crate) fn request_cutout_from_isr(request: CutoutRequest) -> bool {
         target_address,
         pom_request_id,
         logon,
+        #[cfg(feature = "dcc-a")]
+        probe_id,
     } = request;
     // The RMT handler captures this timestamp at the hardware packet boundary,
     // before counters and shared-state access. Work performed below therefore
@@ -515,6 +601,8 @@ pub(crate) fn request_cutout_from_isr(request: CutoutRequest) -> bool {
             CUTOUT
                 .cutout_stale_recovery_count
                 .fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "dcc-a")]
+            finish_probe_capture(false);
             close_stale_window_from_isr(state);
         }
         None => {
@@ -533,6 +621,11 @@ pub(crate) fn request_cutout_from_isr(request: CutoutRequest) -> bool {
         // Keep GPIO18/SLEEP unchanged during RailCom. The DRV8874 sleep/wake path
         // is too slow for the sub-millisecond cutout, so GPIO4 owns this sequence.
         cutout_off_fast(hw);
+        #[cfg(feature = "dcc-a")]
+        {
+            PROBE_ID.store(probe_id, Ordering::Relaxed);
+            PROBE_BASELINE.store(u32::MAX, Ordering::Relaxed);
+        }
         let metadata_raw = PackedRailcomPacketMetadata::new(target_address, cutout, pom_request_id)
             .with_logon(logon)
             .raw();
@@ -592,6 +685,8 @@ fn cutout_timer_interrupt() {
                     core::hint::spin_loop();
                 }
                 cutout_on_fast(hw);
+                #[cfg(feature = "dcc-a")]
+                invalidate_late_probe(cutout_start_deadline);
                 record_deadline_lateness(cutout_start_deadline);
                 let capture_start_deadline =
                     PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CAPTURE_START_US;
@@ -615,6 +710,8 @@ fn cutout_timer_interrupt() {
                     PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CHANNEL_SPLIT_US;
                 if schedule_cutout_deadline_guarded_fast(hw, split_deadline) {
                     store_cutout_state(CutoutState::Ch1Open);
+                    #[cfg(feature = "dcc-a")]
+                    start_probe_capture();
                     open_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel1);
                     let pending_metadata = PackedRailcomPacketMetadata::from_raw(
                         PENDING_CUTOUT_METADATA.load(Ordering::Acquire),
@@ -649,6 +746,8 @@ fn cutout_timer_interrupt() {
                     close_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel1);
                     open_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel2);
                 } else {
+                    #[cfg(feature = "dcc-a")]
+                    finish_probe_capture(false);
                     cutout_off_fast(hw);
                     close_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel1);
                     CUTOUT
@@ -663,6 +762,9 @@ fn cutout_timer_interrupt() {
                 let channel2_end_deadline =
                     PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + CHANNEL2_END_US;
                 wait_until_cutout_offset(channel2_end_deadline);
+                // Sample the probe before restoring drive creates a detector edge.
+                #[cfg(feature = "dcc-a")]
+                finish_probe_capture(true);
                 // Re-enable the DCC drive first: the RMT padding ends at this very
                 // instant and the next preamble bit is already on the wire, so any
                 // bookkeeping done before the flip truncates its first half.

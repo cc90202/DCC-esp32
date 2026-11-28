@@ -126,6 +126,10 @@ pub enum DccPacket {
         /// Current logon session.
         session_id: LogonSessionId,
     },
+    /// RCN-218 §6.3 compatibility probe, ReadBlock of data space zero at the all-ones UID.
+    ProbeReadBlock(u32),
+    /// RCN-218 §3.4 first data transfer following ReadBlock.
+    GetDataStart(u32),
     /// RCN-218 automatic logon select packet addressed to 254.
     LogonSelect {
         /// Manufacturer of the decoder; the low 12 bits travel.
@@ -275,11 +279,23 @@ impl DccPacket {
             | Self::Reset
             | Self::BroadcastStop
             | Self::BroadcastBinaryStateShort { .. }
+            | Self::ProbeReadBlock(_)
+            | Self::GetDataStart(_)
             | Self::LogonEnable { .. }
             | Self::LogonSelect { .. }
             | Self::LogonAssign { .. }
             | Self::ServiceModeVerifyByte { .. }
             | Self::ServiceModeWriteByte { .. } => None,
+        }
+    }
+
+    /// Local capture identifier, carried alongside the waveform and omitted on the rails.
+    #[must_use]
+    pub const fn probe_id(self) -> Option<u32> {
+        if let Self::ProbeReadBlock(id) | Self::GetDataStart(id) = self {
+            Some(id)
+        } else {
+            None
         }
     }
 
@@ -290,7 +306,9 @@ impl DccPacket {
             Self::LogonEnable { .. } => LogonCommand::Enable,
             Self::LogonSelect { .. } => LogonCommand::Select,
             Self::LogonAssign { .. } => LogonCommand::Assign,
-            Self::Idle
+            Self::ProbeReadBlock(_)
+            | Self::GetDataStart(_)
+            | Self::Idle
             | Self::Reset
             | Self::Speed28 { .. }
             | Self::Speed128 { .. }
@@ -466,6 +484,16 @@ impl DccPacket {
                 packet.push((command_station_id >> 8) as u8);
                 packet.push((command_station_id & 0xFF) as u8);
                 packet.push(session_id.value());
+            }
+            Self::ProbeReadBlock(_) => {
+                packet.push_logon_target(0xD0, 0x0fff, u32::MAX);
+                packet.push(0xfe);
+                packet.push(0);
+                packet.push_crc8();
+            }
+            Self::GetDataStart(_) => {
+                packet.push(254);
+                packet.push(0);
             }
             Self::LogonSelect {
                 manufacturer_id,
