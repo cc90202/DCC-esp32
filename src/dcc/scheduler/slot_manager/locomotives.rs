@@ -340,19 +340,22 @@ impl SlotManager {
         slot.dirty_speed = true;
         slot.dirty_speed_retries = DIRTY_STOP_RETRY_COUNT;
 
-        if !self
+        if self
             .pending_estop_targets
             .iter()
             .any(|&queued| queued == address)
-            && self.pending_estop_targets.push_back(address).is_err()
         {
-            #[cfg(target_arch = "riscv32")]
+            return true;
+        }
+
+        let queued = self.pending_estop_targets.push_back(address).is_ok();
+        #[cfg(target_arch = "riscv32")]
+        if !queued {
             defmt::warn!(
                 "e-stop queue full; dropping request for addr={}",
                 address.value()
             );
-            return false;
         }
-        true
+        queued
     }
 }

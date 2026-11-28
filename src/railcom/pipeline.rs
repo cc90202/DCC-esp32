@@ -42,7 +42,15 @@ diagnostic_counters! {
     // Capture-level overflow counter (dropped ring entries or oversized windows).
     rx_overflow_count,
     // Delivery between the dispatcher and the single-flight POM actor.
+    #[cfg_attr(
+        not(any(target_arch = "riscv32", test, feature = "bench-diag")),
+        expect(dead_code, reason = "POM delivery is only recorded by the firmware and tests")
+    )]
     pom_result_forwarded_count,
+    #[cfg_attr(
+        not(any(target_arch = "riscv32", test, feature = "bench-diag")),
+        expect(dead_code, reason = "POM delivery is only recorded by the firmware and tests")
+    )]
     pom_result_dropped_count,
 }
 

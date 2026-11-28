@@ -27,7 +27,7 @@ dcc-provisioning = { path = "crates/dcc-provisioning" }
 defmt            = "1.0.1"
 ed25519-dalek    = { version = "2.2", default-features = false }
 embedded-storage = "0.3.1"
-heapless         = "0.9"
+heapless         = "0.9.4"
 sha2             = { version = "0.10", default-features = false }
 z21              = { path = "crates/z21" }
 
@@ -122,13 +122,11 @@ path = "./src/bin/main.rs"
 
 [dependencies]
 # Platform-independent dependencies (available in tests)
-dcc-ota          = { workspace = true }
 dcc-ota-format   = { workspace = true }
 dcc-protocol     = { workspace = true }
 dcc-provisioning = { workspace = true }
 heapless         = { workspace = true }
 embedded-storage = { workspace = true }
-z21              = { workspace = true }
 
 [target.'cfg(not(target_arch = "riscv32"))'.dependencies]
 critical-section = { version = "1.2.0", features = ["std"] }
@@ -136,6 +134,7 @@ critical-section = { version = "1.2.0", features = ["std"] }
 # ESP32-specific dependencies (only compiled for RISC-V target, not for host tests)
 [target.'cfg(target_arch = "riscv32")'.dependencies]
 critical-section = "1.2.0"
+dcc-ota          = { workspace = true }
 ed25519-dalek    = { workspace = true }
 esp-hal = { version = "~1.0", features = ["defmt", "esp32c6", "unstable"] }
 ssd1306 = { version = "0.10", features = ["async"] }
