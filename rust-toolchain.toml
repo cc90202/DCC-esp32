@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "llvm-tools", "rustfmt"]
+targets = ["riscv32imac-unknown-none-elf"]

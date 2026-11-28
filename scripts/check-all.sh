@@ -17,6 +17,7 @@ cd "$root"
 # name|command, run with bash -c from the repository root.
 gates=(
     "fmt|cargo fmt --all -- --check"
+    "clippy-host-default|cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings"
     "clippy-host|cargo clippy-host -- -D warnings"
     "clippy-default|cargo clippy --lib --bin dcc-esp32 --target riscv32imac-unknown-none-elf -- -D warnings"
     "clippy-dcc-a|cargo clippy --lib --bin dcc-esp32 --target riscv32imac-unknown-none-elf --features dcc-a -- -D warnings"

@@ -18,10 +18,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: riscv32imac-unknown-none-elf, x86_64-unknown-linux-gnu
-          components: rustfmt, clippy, llvm-tools
+        run: rustc --version
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -30,7 +27,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: OTA host tool tests
-        run: cargo test -p ota-pack --target x86_64-unknown-linux-gnu
+        run: cargo --locked test -p ota-pack --target x86_64-unknown-linux-gnu
 
       - name: Pin bootloader and reviewed public keys
         run: |
@@ -45,17 +42,20 @@ jobs:
       # .cargo/config.toml, which carry the linker scripts, and the firmware
       # would fail to link instead of failing the lint.
       - name: Host unit tests
-        run: cargo test-host
+        run: cargo --locked test-host
+
+      - name: DCC-A host unit tests
+        run: cargo --locked test-host-dcc-a
 
       # `cargo test-host` runs `--lib` only, which skips doctests.
       - name: Protocol crate doctests
-        run: cargo test --doc -p dcc-protocol -p z21 --target x86_64-unknown-linux-gnu
+        run: cargo --locked test --doc -p dcc-protocol -p z21 --target x86_64-unknown-linux-gnu
 
       - name: ESP target compile check
-        run: cargo check-esp
+        run: cargo --locked check-esp
 
       - name: Build ESP release firmware
-        run: cargo build-esp-release
+        run: cargo --locked build-esp-release
 
       - name: Install pinned image converter
         run: cargo install espflash --version 4.3.0 --locked
@@ -73,16 +73,16 @@ jobs:
             --bootloader bootloader/esp32c6-bootloader.bin \
             --partition-table partitions.csv --target-app-partition ota_0 \
             target/riscv32imac-unknown-none-elf/release/dcc-esp32 "$tmp/app.bin"
-          cargo ota-pack keygen --private "$tmp/test.key" --public "$tmp/test.pub"
-          cargo ota-pack sign --key "$tmp/test.key" --rotate-to keys/ota_release.pub \
+          cargo --locked ota-pack keygen --private "$tmp/test.key" --public "$tmp/test.pub"
+          cargo --locked ota-pack sign --key "$tmp/test.key" --rotate-to keys/ota_release.pub \
             --image "$tmp/app.bin" --out "$tmp/test-only.dccfw"
-          cargo ota-pack inspect "$tmp/test-only.dccfw"
-          cargo ota-pack verify "$tmp/test-only.dccfw" --public "$tmp/test.pub"
-          if cargo ota-pack verify "$tmp/test-only.dccfw" --public keys/ota_release.pub; then
+          cargo --locked ota-pack inspect "$tmp/test-only.dccfw"
+          cargo --locked ota-pack verify "$tmp/test-only.dccfw" --public "$tmp/test.pub"
+          if cargo --locked ota-pack verify "$tmp/test-only.dccfw" --public keys/ota_release.pub; then
             echo 'Disposable signature unexpectedly accepted by production key' >&2
             exit 1
           fi
-          cargo ota-pack extract "$tmp/test-only.dccfw" --out "$tmp/extracted.bin"
+          cargo --locked ota-pack extract "$tmp/test-only.dccfw" --out "$tmp/extracted.bin"
           cmp "$tmp/app.bin" "$tmp/extracted.bin"
 
       - name: Verify ISR placement in internal RAM
@@ -97,22 +97,89 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          cargo doc --workspace --no-deps --target x86_64-unknown-linux-gnu
-          cargo doc --no-deps --target riscv32imac-unknown-none-elf
+          cargo --locked doc --workspace --no-deps --target x86_64-unknown-linux-gnu
+          cargo --locked doc --no-deps --target riscv32imac-unknown-none-elf
 
-      - name: Clippy host targets
-        run: cargo clippy-host -- -D warnings
+  clippy:
+    name: Clippy (${{ matrix.config.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - name: Host defaults
+            args: --workspace --all-targets --target x86_64-unknown-linux-gnu
+          - name: Host all features
+            args: --workspace --all-targets --all-features --target x86_64-unknown-linux-gnu
+          - name: ESP32-C6 defaults
+            args: --lib --bin dcc-esp32 --target riscv32imac-unknown-none-elf
+          - name: ESP32-C6 DCC-A
+            args: --lib --bin dcc-esp32 --target riscv32imac-unknown-none-elf --features dcc-a
+          - name: ESP32-C6 all features
+            args: --lib --bin dcc-esp32 --target riscv32imac-unknown-none-elf --all-features
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Clippy riscv32 lib
-        run: cargo clippy --lib --target riscv32imac-unknown-none-elf -- -D warnings
+      - name: Install Rust toolchain
+        run: rustc --version
 
-      # Includes bench-diag and OTA fault/dev-key. This is NOT a release
-      # signing configuration; the default release above is built separately.
-      - name: Clippy riscv32 all features (bench/fault only)
-        run: cargo clippy-esp -- -D warnings
+      - name: Rust cache
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
+        with:
+          key: ${{ matrix.config.name }}
 
-  # Complexity, module structure, duplication, dependency audit and spelling.
-  # The local entry point for the same checks is scripts/check-all.sh.
+      - name: Lint with warnings denied
+        env:
+          CLIPPY_ARGS: ${{ matrix.config.args }}
+        shell: bash
+        run: |
+          read -r -a args <<< "$CLIPPY_ARGS"
+          cargo clippy --locked "${args[@]}" -- -D warnings
+
+  dependency-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        run: rustc --version
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
+
+      - name: Install dependency analysis tools
+        uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+        with:
+          tool: cargo-machete@0.9.1,cargo-modules@0.27.0
+
+      - name: Verify workspace lockfile
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Fetch the base branch
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: Unused dependencies
+        id: unused
+        run: bash scripts/check-duplication.sh machete
+
+      - name: Module dependencies
+        if: ${{ success() || steps.unused.outcome == 'failure' }}
+        env:
+          CYCLE_BASE_REF: origin/${{ github.base_ref || 'main' }}
+        run: |
+          bash scripts/check-module-deps.sh --self-test
+          bash scripts/check-module-deps.sh
+
+  # Complexity, duplication, dependency audit and spelling.
+  # The local entry point is scripts/check-all.sh.
   static-analysis:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -122,10 +189,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
-          toolchain: 1.99.0
-          targets: riscv32imac-unknown-none-elf, x86_64-unknown-linux-gnu
+        run: rustc --version
 
       - name: Rust cache
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
@@ -138,17 +202,17 @@ jobs:
       - name: Install prebuilt analysis tools
         uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
-          tool: cargo-deny@0.20.2,typos@1.51.1,cargo-machete@0.9.1
+          tool: cargo-deny@0.20.2,typos@1.51.1
           fallback: none
 
       # No prebuilt release in install-action's list: cargo-binstall fetches one
       # when available and builds from source otherwise (kept by the cache).
-      - name: Install module and complexity analysers
+      - name: Install complexity analyser
         uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
-          tool: cargo-modules@0.27.0,rust-code-analysis-cli@0.0.25
+          tool: rust-code-analysis-cli@0.0.25
 
-      # The complexity and module-cycle allowlists may only shrink relative to
+      # The complexity allowlist may only shrink relative to
       # the target branch.
       - name: Fetch the base branch
         env:
@@ -160,21 +224,11 @@ jobs:
           COMPLEXITY_BASE: origin/${{ github.base_ref || 'main' }}
         run: bash scripts/check-complexity.sh
 
-      - name: Module dependencies
-        env:
-          CYCLE_BASE_REF: origin/${{ github.base_ref || 'main' }}
-        run: |
-          bash scripts/check-module-deps.sh --self-test
-          bash scripts/check-module-deps.sh
-
       - name: Duplicated code
         run: bash scripts/check-duplication.sh jscpd
 
-      - name: Unused dependencies
-        run: bash scripts/check-duplication.sh machete
-
       - name: Dependency audit
-        run: cargo deny --workspace check
+        run: cargo deny --locked --workspace check
 
       - name: Spelling
         run: typos src crates tools scripts
