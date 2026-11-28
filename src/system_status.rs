@@ -299,6 +299,8 @@ pub struct LogonStatus {
     pub conflicts: heapless::Vec<AddressConflict, LOGON_STATUS_CONFLICTS>,
     /// Decoders that announced themselves and do not answer since.
     pub failed: u8,
+    /// Unexpected detector activity during the compatibility probe.
+    pub probe_blocked: bool,
 }
 
 /// Embassy transport aliases for system status events.

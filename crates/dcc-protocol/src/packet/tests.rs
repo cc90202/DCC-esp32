@@ -63,6 +63,8 @@ fn variant_name(packet: DccPacket) -> &'static str {
         DccPacket::BroadcastStop => "BroadcastStop",
         DccPacket::BroadcastBinaryStateShort { .. } => "BroadcastBinaryStateShort",
         DccPacket::LogonEnable { .. } => "LogonEnable",
+        DccPacket::ProbeReadBlock(_) => "ProbeReadBlock",
+        DccPacket::GetDataStart(_) => "GetDataStart",
         DccPacket::LogonSelect { .. } => "LogonSelect",
         DccPacket::LogonAssign { .. } => "LogonAssign",
         DccPacket::ServiceModeVerifyByte { .. } => "ServiceModeVerifyByte",
@@ -92,6 +94,8 @@ fn logon_group(group: u8) -> LogonGroup {
 fn every_packet_variant_fits_the_declared_byte_capacity() {
     let long_address = DccAddress::new_long(10_239).unwrap();
     let all_variants = [
+        DccPacket::ProbeReadBlock(1),
+        DccPacket::GetDataStart(2),
         DccPacket::Idle,
         DccPacket::Reset,
         DccPacket::Speed28 {
@@ -625,4 +629,16 @@ fn only_logon_packets_name_a_logon_command() {
     assert_eq!(assign.logon_command(), LogonCommand::Assign);
     assert_eq!(DccPacket::Idle.logon_command(), LogonCommand::None);
     assert_eq!(DccPacket::BroadcastStop.logon_command(), LogonCommand::None);
+}
+
+#[test]
+fn compatibility_probe_wire_packets() {
+    assert_eq!(
+        DccPacket::ProbeReadBlock(1).to_bytes().as_slice(),
+        &[254, 223, 255, 255, 255, 255, 255, 254, 0, 158, 190]
+    );
+    assert_eq!(
+        DccPacket::GetDataStart(1).to_bytes().as_slice(),
+        &[0xfe, 0, 0xfe]
+    );
 }

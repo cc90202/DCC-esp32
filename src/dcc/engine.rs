@@ -180,6 +180,8 @@ pub(crate) async fn dcc_engine_task(
             frame.railcom_target_address(),
             frame.pom_request_id(),
             frame.packet().logon_command(),
+            #[cfg(feature = "dcc-a")]
+            frame.packet().probe_id().unwrap_or(0),
         );
         crate::liveness::beat(crate::liveness::Task::Dcc);
     }

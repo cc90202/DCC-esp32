@@ -326,9 +326,15 @@ fn spawn_railcom_runtime(
     spawner: &Spawner,
     uart: esp_hal::peripherals::UART1<'static>,
     rx_pin: esp_hal::peripherals::GPIO5<'static>,
+    #[cfg(feature = "dcc-a")] pcnt: esp_hal::peripherals::PCNT<'static>,
     scheduler_commands: &'static SchedulerCommandChannel,
 ) -> Result<(), BootError> {
-    let railcom_uart_rx = initialize_railcom_receiver(uart, rx_pin)?;
+    let railcom_uart_rx = initialize_railcom_receiver(
+        uart,
+        rx_pin,
+        #[cfg(feature = "dcc-a")]
+        pcnt,
+    )?;
     spawn_critical(
         *spawner,
         railcom_isr_capture_task_wrapper(railcom_uart_rx, RAILCOM_RUNTIME_RESULTS.sender()),
@@ -645,6 +651,8 @@ pub async fn run(
         &spawner,
         peripherals.UART1,
         peripherals.GPIO5,
+        #[cfg(feature = "dcc-a")]
+        peripherals.PCNT,
         core.scheduler_commands,
     )?;
     spawn_network_runtime(spawner, peripherals.WIFI, credentials).await?;

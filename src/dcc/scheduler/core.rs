@@ -63,6 +63,8 @@ pub(super) struct SchedulerCore {
     loco_response_outbox: LocoResponseOutbox,
     #[cfg(feature = "dcc-a")]
     logon: LogonTable,
+    #[cfg(feature = "dcc-a")]
+    probe: super::probe::Probe,
     /// Whether the track lost power since the last logon session started.
     #[cfg(feature = "dcc-a")]
     track_was_cut: bool,
@@ -76,6 +78,8 @@ impl SchedulerCore {
             loco_response_outbox: LocoResponseOutbox::default(),
             #[cfg(feature = "dcc-a")]
             logon: LogonTable::new(0, 0),
+            #[cfg(feature = "dcc-a")]
+            probe: super::probe::Probe::default(),
             #[cfg(feature = "dcc-a")]
             track_was_cut: true,
         }
@@ -170,6 +174,7 @@ impl SchedulerCore {
     #[cfg(feature = "dcc-a")]
     pub(super) fn track_cut(&mut self) {
         self.track_was_cut = true;
+        self.probe.power_off();
     }
 
     /// The track is powered. Starts a new logon session if it had lost
@@ -178,6 +183,7 @@ impl SchedulerCore {
     #[cfg(feature = "dcc-a")]
     pub(super) fn track_powered(&mut self, now: embassy_time::Instant) {
         if core::mem::take(&mut self.track_was_cut) {
+            self.probe.power_on();
             self.logon.start_session(now);
         }
     }
@@ -190,6 +196,9 @@ impl SchedulerCore {
         answer: super::LogonAnswer,
         now: embassy_time::Instant,
     ) -> Option<LogonEvent> {
+        if !self.probe.passed() {
+            return None;
+        }
         let slots = &self.slots;
         self.logon
             .on_answer(answer, now, |address| slots.has_slot(address))
@@ -198,7 +207,9 @@ impl SchedulerCore {
     /// The picture of the locomotives in use and of the logon, for the display.
     #[cfg(feature = "dcc-a")]
     pub(super) fn logon_status(&self) -> crate::system_status::LogonStatus {
-        self.logon.status(self.slots.addresses())
+        let mut status = self.logon.status(self.slots.addresses());
+        status.probe_blocked = self.probe.blocked();
+        status
     }
 
     /// Give the decoder table its turn: close an answer that never came,
@@ -211,6 +222,19 @@ impl SchedulerCore {
     pub(super) fn advance_logon(&mut self, now: embassy_time::Instant) -> Option<LogonEvent> {
         if self.slots.is_paused() {
             self.logon.suspend();
+            return None;
+        }
+        #[cfg(target_arch = "riscv32")]
+        for result in crate::track_output::take_probe_results() {
+            self.probe.observed(result);
+        }
+        if !self.probe.passed() {
+            if self.slots.railcom_telemetry_is_free()
+                && let Some(packet) = self.probe.packet(now)
+            {
+                let queued = self.slots.railcom_telemetry_packet(packet);
+                debug_assert!(queued, "the telemetry place was free");
+            }
             return None;
         }
         let event = self.logon.expire(now);
@@ -229,6 +253,7 @@ impl SchedulerCore {
     /// Start the wait for the answer to a logon command now on the track.
     #[cfg(feature = "dcc-a")]
     pub(super) fn logon_packet_emitted(&mut self, packet: DccPacket, now: embassy_time::Instant) {
+        self.probe.emitted(packet, now);
         self.logon.packet_emitted(packet, now);
     }
 
@@ -508,10 +533,107 @@ mod tests {
                     let now = NOW + Duration::from_millis(10) * turn;
                     before_turn(core, turn);
                     let packet = emit_at(core, now).packet;
+                    if let Some(id) = packet.probe_id() {
+                        core.probe.observed(id << 1);
+                    }
                     core.slots.note_emitted(packet);
                     matches!(packet, DccPacket::LogonEnable { .. }).then_some(now)
                 })
                 .collect()
+        }
+
+        fn compatible_track() -> SchedulerCore {
+            let mut core = SchedulerCore::new();
+            // Exercise the assignment path separately from invitation cadence.
+            core.probe.power_on();
+            for _ in 0..2 {
+                let id = emit(&mut core).packet.probe_id().expect("probe packet");
+                core.probe.observed(id << 1);
+            }
+            core
+        }
+
+        #[test]
+        fn unexpected_activity_blocks_until_a_new_power_session() {
+            for first in [true, false] {
+                let mut core = SchedulerCore::new();
+                core.track_powered(NOW);
+                let DccPacket::ProbeReadBlock(read) = emit(&mut core).packet else {
+                    panic!("expected ReadBlock")
+                };
+                assert_eq!(emit(&mut core).packet, DccPacket::Idle);
+                core.probe.observed(read << 1 | u32::from(first));
+                let DccPacket::GetDataStart(start) = emit(&mut core).packet else {
+                    panic!("expected GetDataStart")
+                };
+                core.probe.observed(start << 1 | u32::from(!first));
+                core.track_powered(NOW);
+                assert!(core.logon_status().probe_blocked);
+                answer(&mut core, LogonAnswer::Announced(UID));
+                assert_eq!(emit(&mut core).packet, DccPacket::Idle);
+                drive(&mut core, address());
+                assert_eq!(
+                    emit(&mut core).packet.railcom_target_address(),
+                    Some(address())
+                );
+                core.track_cut();
+                core.track_powered(NOW);
+                core.probe.observed(start << 1 | 1);
+                assert!(!core.logon_status().probe_blocked);
+                assert!(matches!(
+                    emit(&mut core).packet,
+                    DccPacket::ProbeReadBlock(_)
+                ));
+            }
+        }
+
+        #[test]
+        fn activity_from_an_earlier_attempt_still_blocks_the_same_session() {
+            let mut core = SchedulerCore::new();
+            core.track_powered(NOW);
+            let DccPacket::ProbeReadBlock(first) = emit(&mut core).packet else {
+                panic!()
+            };
+            let later = NOW + Duration::from_secs(1);
+            let DccPacket::ProbeReadBlock(retry) = emit_at(&mut core, later).packet else {
+                panic!()
+            };
+            core.probe.observed(first << 1 | 1);
+            core.probe.observed(retry << 1);
+            let DccPacket::GetDataStart(second) = emit_at(&mut core, later).packet else {
+                panic!()
+            };
+            core.probe.observed(second << 1);
+            assert!(core.logon_status().probe_blocked);
+            assert_eq!(emit_at(&mut core, later).packet, DccPacket::Idle);
+        }
+
+        #[test]
+        fn a_missing_second_cutout_restarts_with_a_fresh_readblock() {
+            let mut core = SchedulerCore::new();
+            core.track_powered(NOW);
+            let DccPacket::ProbeReadBlock(read) = emit(&mut core).packet else {
+                panic!()
+            };
+            core.probe.observed(read << 1);
+            let DccPacket::GetDataStart(start) = emit(&mut core).packet else {
+                panic!()
+            };
+            let later = NOW + Duration::from_secs(1);
+            let DccPacket::ProbeReadBlock(retry) = emit_at(&mut core, later).packet else {
+                panic!()
+            };
+            core.probe.observed(start << 1);
+            assert_eq!(emit_at(&mut core, later).packet, DccPacket::Idle);
+            core.probe.observed(retry << 1);
+            let DccPacket::GetDataStart(second) = emit_at(&mut core, later).packet else {
+                panic!()
+            };
+            core.probe.observed(second << 1);
+            assert!(matches!(
+                emit_at(&mut core, later).packet,
+                DccPacket::LogonEnable { .. }
+            ));
         }
 
         fn drive(core: &mut SchedulerCore, address: DccAddress) {
@@ -524,7 +646,7 @@ mod tests {
 
         #[test]
         fn an_announced_decoder_is_selected_with_a_telemetry_cutout() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             assert_eq!(answer(&mut core, LogonAnswer::Announced(UID)), None);
 
             let scheduled = emit(&mut core);
@@ -536,7 +658,7 @@ mod tests {
 
         #[test]
         fn a_decoder_asking_for_a_driven_address_gets_a_temporary_one() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             drive(&mut core, address());
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
@@ -562,7 +684,7 @@ mod tests {
 
         #[test]
         fn no_logon_attempt_is_spent_while_emission_is_paused() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             answer(&mut core, LogonAnswer::Announced(UID));
             let long_after = NOW + Duration::from_secs(60);
 
@@ -580,7 +702,7 @@ mod tests {
 
         #[test]
         fn an_answer_lost_on_a_powered_track_spends_the_attempts() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             answer(&mut core, LogonAnswer::Announced(UID));
             let long_after = NOW + Duration::from_secs(60);
 
@@ -639,7 +761,13 @@ mod tests {
         /// Session carried by the next invitation, sent a second later.
         fn next_session(core: &mut SchedulerCore, turn: u32) -> u8 {
             let now = NOW + Duration::from_secs(u64::from(turn));
-            let packet = emit_at(core, now).packet;
+            let mut packet = emit_at(core, now).packet;
+            for _ in 0..2 {
+                if let Some(id) = packet.probe_id() {
+                    core.probe.observed(id << 1);
+                    packet = emit_at(core, now).packet;
+                }
+            }
             let DccPacket::LogonEnable { session_id, .. } = packet else {
                 panic!("expected a logon enable, got {packet:?}");
             };
@@ -687,7 +815,7 @@ mod tests {
 
         #[test]
         fn the_status_joins_registered_decoders_and_driven_locomotives() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             drive(&mut core, DccAddress::new_short(40).unwrap());
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
@@ -700,7 +828,7 @@ mod tests {
 
         #[test]
         fn a_select_dropped_with_the_queue_goes_out_afterwards() {
-            let mut core = SchedulerCore::new();
+            let mut core = compatible_track();
             answer(&mut core, LogonAnswer::Announced(UID));
             core.advance_logon(NOW);
 
@@ -727,6 +855,7 @@ mod tests {
         for _ in 0..1_000 {
             let packet = core.next_packet().packet;
             core.slots.note_emitted(packet);
+            assert!(packet.probe_id().is_none());
             assert_eq!(
                 packet.logon_command(),
                 dcc_protocol::packet::LogonCommand::None
