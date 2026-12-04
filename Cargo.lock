@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-esp32"
-version = "0.9.21"
+version = "1.0.0"
 dependencies = [
  "critical-section",
  "dcc-ota",
