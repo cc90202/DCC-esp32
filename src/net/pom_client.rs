@@ -336,6 +336,12 @@ fn reject_admission(
             ctx.status_model.estop_active(),
             ctx.status_model.fault_cause()
         ),
+        PomAdmissionError::InvalidAddressValue => warn!(
+            "POM {:?} addr={} cv={} rejected: value would leave no valid address",
+            operation,
+            address.value(),
+            cv.value()
+        ),
     }
     encode_nack(out)
 }

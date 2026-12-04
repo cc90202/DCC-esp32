@@ -8,6 +8,26 @@ use crate::dcc::{DccAddress, LocoRequest, PomCv, PomRequestId, SpeedFormat};
 #[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
 pub(crate) enum PomAdmissionError {
     TrackPowerOff,
+    /// The value would leave the decoder without a valid DCC address.
+    InvalidAddressValue,
+}
+
+/// Short address, CV1: 1..=127 (RCN-225). 0 or a value above 127 turns DCC
+/// off in the decoder while CV29 selects the short address.
+const SHORT_ADDRESS_CV: u16 = 1;
+/// Long address high byte, CV17: 192..=231 (RCN-225).
+const LONG_ADDRESS_HIGH_CV: u16 = 17;
+
+/// Whether writing `value` to `cv` keeps the decoder reachable.
+///
+/// CV18 is not checked: it is valid on its own, and the invalid long
+/// address 0 depends on CV17, which the station does not know.
+const fn keeps_decoder_reachable(cv: PomCv, value: u8) -> bool {
+    match cv.value() {
+        SHORT_ADDRESS_CV => matches!(value, 1..=127),
+        LONG_ADDRESS_HIGH_CV => matches!(value, 192..=231),
+        _ => true,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +69,9 @@ pub(crate) fn prepare_write(
 ) -> Result<PomWritePlan, PomAdmissionError> {
     if !pom_allowed {
         return Err(PomAdmissionError::TrackPowerOff);
+    }
+    if !keeps_decoder_reachable(cv, value) {
+        return Err(PomAdmissionError::InvalidAddressValue);
     }
     Ok(PomWritePlan { address, cv, value })
 }
@@ -381,6 +404,25 @@ mod tests {
             prepare_write(false, address(), PomCv::new(29).unwrap(), 7),
             Err(PomAdmissionError::TrackPowerOff)
         );
+    }
+
+    #[test]
+    fn write_refuses_values_that_leave_no_valid_address() {
+        let refused = Err(PomAdmissionError::InvalidAddressValue);
+        let short = PomCv::new(1).unwrap();
+        let long_high = PomCv::new(17).unwrap();
+
+        assert_eq!(prepare_write(true, address(), short, 0), refused);
+        assert_eq!(prepare_write(true, address(), short, 128), refused);
+        assert!(prepare_write(true, address(), short, 1).is_ok());
+        assert!(prepare_write(true, address(), short, 127).is_ok());
+
+        assert_eq!(prepare_write(true, address(), long_high, 191), refused);
+        assert_eq!(prepare_write(true, address(), long_high, 232), refused);
+        assert!(prepare_write(true, address(), long_high, 192).is_ok());
+        assert!(prepare_write(true, address(), long_high, 231).is_ok());
+
+        assert!(prepare_write(true, address(), PomCv::new(18).unwrap(), 0).is_ok());
     }
 
     #[test]
