@@ -103,16 +103,8 @@ pub async fn packet_scheduler_task(
             observed_invariant_recoveries = invariant_recoveries;
         }
         let now = Instant::now();
-        let cutouts_held_off = core.cutouts_held_off(now);
-        let idle_discovery_due =
-            !cutouts_held_off && matches!(class, PacketClass::Idle) && discovery.is_due(now);
-        let cutout_requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
-        let cutout_allowed = if cutouts_held_off || !cutout_requested {
-            railcom_budget.note_packet_without_cutout();
-            false
-        } else {
-            railcom_budget.allow_cutout_for(class)
-        };
+        let (idle_discovery_due, cutout_allowed) =
+            decide_cutout(&mut core, &discovery, &mut railcom_budget, class, now);
 
         if idle_discovery_due {
             if cutout_allowed {
@@ -172,6 +164,30 @@ pub async fn packet_scheduler_task(
         crate::liveness::beat(crate::liveness::Task::Scheduler);
         yield_now().await;
     }
+}
+
+/// Whether the idle packet carries a track search and whether a cutout opens.
+///
+/// Nothing opens while cutouts are held off; the packet then counts as one
+/// sent without a cutout.
+fn decide_cutout(
+    core: &mut SchedulerCore,
+    discovery: &RailcomDiscovery,
+    railcom_budget: &mut RailcomCutoutBudget,
+    class: PacketClass,
+    now: Instant,
+) -> (bool, bool) {
+    let held_off = core.cutouts_held_off(now);
+    let idle_discovery_due =
+        !held_off && matches!(class, PacketClass::Idle) && discovery.is_due(now);
+    let requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
+    let allowed = if held_off || !requested {
+        railcom_budget.note_packet_without_cutout();
+        false
+    } else {
+        railcom_budget.allow_cutout_for(class)
+    };
+    (idle_discovery_due, allowed)
 }
 
 /// Tells the display how many locomotives the apps drive, when it changed.
