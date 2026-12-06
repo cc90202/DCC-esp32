@@ -90,6 +90,7 @@ pub async fn packet_scheduler_task(
         #[cfg(feature = "dcc-a")]
         logon_display.turn(&mut core, display_sender, Instant::now());
 
+        core.defer_pom_while_held_off(Instant::now());
         let scheduled = core.next_packet();
         let mut packet = scheduled.packet;
         let class = scheduled.class;

@@ -248,7 +248,9 @@ impl SlotManager {
         if let Some(packet) = self.take_pending_safety_packet() {
             return Some((packet, PacketClass::Safety));
         }
-        if let Some(pending) = self.pending_pom.pop_front() {
+        if !self.pom_deferred
+            && let Some(pending) = self.pending_pom.pop_front()
+        {
             self.dequeued_authority =
                 pending
                     .permit

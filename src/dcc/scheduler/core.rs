@@ -26,6 +26,10 @@ use super::{
 /// first 426 µs brake.
 const POWER_ON_CUTOUT_HOLDOFF: Duration = Duration::from_secs(3);
 
+/// Longest wait for the power-on command after the track was cut. Past it the
+/// cutouts open anyway, so a lost command cannot silence RailCom for good.
+const POWER_ON_COMMAND_GRACE: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommandOutcome {
     Applied,
@@ -76,6 +80,8 @@ pub(super) struct SchedulerCore {
     /// Instant until which RailCom cutouts stay disabled after a physical
     /// track power-on.
     cutout_holdoff_until: Option<Instant>,
+    /// When the wait for the power-on command was first seen, to bound it.
+    cut_wait_since: Option<Instant>,
 }
 
 impl SchedulerCore {
@@ -90,6 +96,7 @@ impl SchedulerCore {
             probe: super::probe::Probe::default(),
             track_was_cut: true,
             cutout_holdoff_until: None,
+            cut_wait_since: None,
         }
     }
 
@@ -184,6 +191,7 @@ impl SchedulerCore {
         #[cfg(feature = "dcc-a")]
         self.probe.power_off();
         self.cutout_holdoff_until = None;
+        self.cut_wait_since = None;
     }
 
     /// The track is powered. After a real power cut this arms the startup
@@ -193,6 +201,7 @@ impl SchedulerCore {
     /// or restart the logon session.
     #[must_use]
     pub(super) fn track_powered(&mut self, now: Instant) -> Instant {
+        self.cut_wait_since = None;
         if core::mem::take(&mut self.track_was_cut) {
             let railcom_start = now + POWER_ON_CUTOUT_HOLDOFF;
             self.cutout_holdoff_until = Some(railcom_start);
@@ -209,11 +218,23 @@ impl SchedulerCore {
         }
     }
 
-    /// Whether RailCom cutouts must stay suppressed at `now` (while power is
-    /// still cut or during the post-power-on startup hold-off).
+    /// Whether RailCom cutouts must stay suppressed at `now`: while the track
+    /// waits for its power-on command (for at most `POWER_ON_COMMAND_GRACE`)
+    /// or during the post-power-on startup hold-off.
     #[must_use]
-    pub(super) fn cutouts_held_off(&self, now: Instant) -> bool {
-        self.track_was_cut || self.cutout_holdoff_until.is_some_and(|until| now < until)
+    pub(super) fn cutouts_held_off(&mut self, now: Instant) -> bool {
+        if self.track_was_cut {
+            let since = *self.cut_wait_since.get_or_insert(now);
+            return now < since + POWER_ON_COMMAND_GRACE;
+        }
+        self.cutout_holdoff_until.is_some_and(|until| now < until)
+    }
+
+    /// Keeps queued POM packets back while cutouts are held off, so none goes
+    /// out with its answer unseen.
+    pub(super) fn defer_pom_while_held_off(&mut self, now: Instant) {
+        let held_off = self.cutouts_held_off(now);
+        self.slots.set_pom_deferred(held_off);
     }
 
     /// Hand the decoder table what came back after a logon command; an
@@ -248,7 +269,7 @@ impl SchedulerCore {
     /// decoders can answer.
     #[cfg(feature = "dcc-a")]
     pub(super) fn advance_logon(&mut self, now: Instant) -> Option<LogonEvent> {
-        if self.slots.is_paused() || self.cutout_holdoff_until.is_some_and(|until| now < until) {
+        if self.slots.is_paused() || self.cutouts_held_off(now) {
             self.logon.suspend();
             return None;
         }
@@ -513,6 +534,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pom_waits_for_the_end_of_the_cutout_holdoff() {
+        let mut core = SchedulerCore::new();
+        let permit = permit();
+        let read = DccPacket::PomReadByte {
+            address: address(),
+            cv: crate::dcc::PomCv::new(1).expect("valid CV"),
+        };
+        core.slots.reset_for_lease(permit);
+        let command = SchedulerCommand::ProgramOnMain {
+            request_id: PomRequestId::new(77),
+            permit,
+            packet: read,
+        };
+        assert_eq!(core.handle_command(command), CommandOutcome::Applied);
+        assert_eq!(core.next_packet().class, PacketClass::Safety);
+
+        let start = Instant::from_secs(10);
+        let railcom_start = core.track_powered(start);
+        core.defer_pom_while_held_off(railcom_start - Duration::from_millis(1));
+        assert_ne!(core.next_packet().class, PacketClass::Programming);
+
+        core.defer_pom_while_held_off(railcom_start);
+        assert_eq!(core.next_packet().class, PacketClass::Programming);
+    }
+
+    #[test]
+    fn cutouts_open_when_the_power_on_command_never_arrives() {
+        let mut core = SchedulerCore::new();
+        let start = Instant::from_secs(10);
+
+        assert!(core.cutouts_held_off(start));
+        assert!(core.cutouts_held_off(start + POWER_ON_COMMAND_GRACE - Duration::from_millis(1)));
+        assert!(!core.cutouts_held_off(start + POWER_ON_COMMAND_GRACE));
+
+        // The command arriving late still arms the startup hold-off.
+        let late = start + POWER_ON_COMMAND_GRACE + Duration::from_secs(1);
+        let railcom_start = core.track_powered(late);
+        assert_eq!(railcom_start, late + POWER_ON_CUTOUT_HOLDOFF);
+        assert!(core.cutouts_held_off(late));
+    }
+
+    #[test]
     fn power_on_holds_off_cutouts_for_startup_window_without_blocking_drive() {
         let mut core = SchedulerCore::new();
         let start = Instant::from_secs(10);
@@ -625,8 +688,10 @@ mod tests {
 
         fn compatible_track() -> SchedulerCore {
             let mut core = SchedulerCore::new();
-            // Exercise the assignment path separately from invitation cadence.
+            // Exercise the assignment path separately from invitation cadence:
+            // a powered track, but no logon session yet.
             core.probe.power_on();
+            core.track_was_cut = false;
             for _ in 0..2 {
                 let id = emit(&mut core).packet.probe_id().expect("probe packet");
                 core.probe.observed(id << 1);
@@ -883,6 +948,19 @@ mod tests {
             let second = next_session(&mut core, second_start);
 
             assert_eq!([first, same, second], [12, 12, 14]);
+        }
+
+        #[test]
+        fn probe_and_logon_wait_for_the_power_on_command() {
+            let mut core = SchedulerCore::new();
+            for turn in 0..300 {
+                let now = NOW + Duration::from_millis(10) * turn;
+                let packet = emit_at(&mut core, now).packet;
+                assert!(
+                    packet.probe_id().is_none() && !matches!(packet, DccPacket::LogonEnable { .. }),
+                    "probe or logon packet before power-on: {packet:?}"
+                );
+            }
         }
 
         #[test]
