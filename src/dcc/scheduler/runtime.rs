@@ -102,13 +102,15 @@ pub async fn packet_scheduler_task(
             observed_invariant_recoveries = invariant_recoveries;
         }
         let now = Instant::now();
-        let idle_discovery_due = matches!(class, PacketClass::Idle) && discovery.is_due(now);
+        let cutouts_held_off = core.cutouts_held_off(now);
+        let idle_discovery_due =
+            !cutouts_held_off && matches!(class, PacketClass::Idle) && discovery.is_due(now);
         let cutout_requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
-        let cutout_allowed = if cutout_requested {
-            railcom_budget.allow_cutout_for(class)
-        } else {
+        let cutout_allowed = if cutouts_held_off || !cutout_requested {
             railcom_budget.note_packet_without_cutout();
             false
+        } else {
+            railcom_budget.allow_cutout_for(class)
         };
 
         if idle_discovery_due {
@@ -306,10 +308,18 @@ fn apply_command(
         CommandOutcome::Applied => {}
         CommandOutcome::Rejected => defmt::warn!("scheduler command rejected"),
         CommandOutcome::RestartRailcomDiscovery => {
-            discovery.restart(Instant::now());
-            #[cfg(feature = "dcc-a")]
-            core.track_powered(Instant::now());
-            defmt::info!("railcom discovery: restarted after track enable");
+            let now = Instant::now();
+            let railcom_start = core.track_powered(now);
+            discovery.restart(railcom_start);
+            let holdoff_ms = railcom_start.saturating_duration_since(now).as_millis();
+            if holdoff_ms > 0 {
+                defmt::info!(
+                    "railcom discovery: restarted after track enable (cutouts held off for {}ms)",
+                    holdoff_ms
+                );
+            } else {
+                defmt::info!("railcom discovery: restarted after track enable");
+            }
         }
     }
 }

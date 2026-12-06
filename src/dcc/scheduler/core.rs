@@ -9,6 +9,7 @@ use crate::cutout::CutoutMode;
 #[cfg(any(test, target_arch = "riscv32"))]
 use crate::dcc::PomRequestId;
 use dcc_protocol::packet::DccPacket;
+use embassy_time::{Duration, Instant};
 
 #[cfg(feature = "dcc-a")]
 use super::logon::{LogonEvent, LogonTable};
@@ -19,6 +20,11 @@ use super::slot_manager::{
 use super::{
     LocoRequestMessage, LocoRequestResult, LocoResponse, SchedulerCommand, SchedulerRequest,
 };
+
+/// Duration after a physical track power-on during which RailCom cutouts stay
+/// held off so decoder startup surges finish under continuous DCC before the
+/// first 426 µs brake.
+const POWER_ON_CUTOUT_HOLDOFF: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommandOutcome {
@@ -65,9 +71,11 @@ pub(super) struct SchedulerCore {
     logon: LogonTable,
     #[cfg(feature = "dcc-a")]
     probe: super::probe::Probe,
-    /// Whether the track lost power since the last logon session started.
-    #[cfg(feature = "dcc-a")]
+    /// Whether the track lost power since the last power-on sequence started.
     track_was_cut: bool,
+    /// Instant until which RailCom cutouts stay disabled after a physical
+    /// track power-on.
+    cutout_holdoff_until: Option<Instant>,
 }
 
 impl SchedulerCore {
@@ -80,8 +88,8 @@ impl SchedulerCore {
             logon: LogonTable::new(0, 0),
             #[cfg(feature = "dcc-a")]
             probe: super::probe::Probe::default(),
-            #[cfg(feature = "dcc-a")]
             track_was_cut: true,
+            cutout_holdoff_until: None,
         }
     }
 
@@ -169,23 +177,43 @@ impl SchedulerCore {
         self.logon.set_identity(station_id, session_seed);
     }
 
-    /// Remember that the track is without power: the decoders on it forget
-    /// their registration.
-    #[cfg(feature = "dcc-a")]
+    /// Remember that the track is without power: decoders forget their
+    /// registration and the next power-on must hold off RailCom cutouts.
     pub(super) fn track_cut(&mut self) {
         self.track_was_cut = true;
+        #[cfg(feature = "dcc-a")]
         self.probe.power_off();
+        self.cutout_holdoff_until = None;
     }
 
-    /// The track is powered. Starts a new logon session if it had lost
-    /// power; an app that asks for power on a live track changes nothing,
-    /// or every locomotive would stop obeying until it logged on again.
-    #[cfg(feature = "dcc-a")]
-    pub(super) fn track_powered(&mut self, now: embassy_time::Instant) {
+    /// The track is powered. After a real power cut this arms the startup
+    /// cutout hold-off (and starts a new DCC-A logon session once it ends) and
+    /// returns the instant at which RailCom cutouts and discovery may begin.
+    /// An app that asks for power on a live track does not extend the hold-off
+    /// or restart the logon session.
+    #[must_use]
+    pub(super) fn track_powered(&mut self, now: Instant) -> Instant {
         if core::mem::take(&mut self.track_was_cut) {
-            self.probe.power_on();
-            self.logon.start_session(now);
+            let railcom_start = now + POWER_ON_CUTOUT_HOLDOFF;
+            self.cutout_holdoff_until = Some(railcom_start);
+            #[cfg(feature = "dcc-a")]
+            {
+                self.probe.power_on();
+                self.logon.start_session(railcom_start);
+            }
+            railcom_start
+        } else {
+            self.cutout_holdoff_until
+                .filter(|&until| now < until)
+                .unwrap_or(now)
         }
+    }
+
+    /// Whether RailCom cutouts must stay suppressed at `now` (while power is
+    /// still cut or during the post-power-on startup hold-off).
+    #[must_use]
+    pub(super) fn cutouts_held_off(&self, now: Instant) -> bool {
+        self.track_was_cut || self.cutout_holdoff_until.is_some_and(|until| now < until)
     }
 
     /// Hand the decoder table what came back after a logon command; an
@@ -194,7 +222,7 @@ impl SchedulerCore {
     pub(super) fn logon_answer(
         &mut self,
         answer: super::LogonAnswer,
-        now: embassy_time::Instant,
+        now: Instant,
     ) -> Option<LogonEvent> {
         if !self.probe.passed() {
             return None;
@@ -215,12 +243,12 @@ impl SchedulerCore {
     /// Give the decoder table its turn: close an answer that never came,
     /// then queue the next logon packet once the last one is gone.
     ///
-    /// While emission is paused the track may be without power: a command
-    /// already sent stops being awaited and is sent again afterwards, so no
-    /// attempt is spent on decoders that cannot answer.
+    /// While emission is paused or cutouts are held off after power-on, neither
+    /// a probe nor a logon command is queued, so no attempt is spent before
+    /// decoders can answer.
     #[cfg(feature = "dcc-a")]
-    pub(super) fn advance_logon(&mut self, now: embassy_time::Instant) -> Option<LogonEvent> {
-        if self.slots.is_paused() {
+    pub(super) fn advance_logon(&mut self, now: Instant) -> Option<LogonEvent> {
+        if self.slots.is_paused() || self.cutout_holdoff_until.is_some_and(|until| now < until) {
             self.logon.suspend();
             return None;
         }
@@ -252,7 +280,7 @@ impl SchedulerCore {
 
     /// Start the wait for the answer to a logon command now on the track.
     #[cfg(feature = "dcc-a")]
-    pub(super) fn logon_packet_emitted(&mut self, packet: DccPacket, now: embassy_time::Instant) {
+    pub(super) fn logon_packet_emitted(&mut self, packet: DccPacket, now: Instant) {
         self.probe.emitted(packet, now);
         self.logon.packet_emitted(packet, now);
     }
@@ -269,7 +297,6 @@ impl SchedulerCore {
     pub(super) fn quiesce_for_power_on(&mut self) {
         self.slots.quiesce_for_power_on();
         // The bridge is held low while the power-on fence is crossed.
-        #[cfg(feature = "dcc-a")]
         self.track_cut();
     }
 
@@ -485,10 +512,57 @@ mod tests {
         assert_ne!(core.next_packet().class, PacketClass::Programming);
     }
 
+    #[test]
+    fn power_on_holds_off_cutouts_for_startup_window_without_blocking_drive() {
+        let mut core = SchedulerCore::new();
+        let start = Instant::from_secs(10);
+        assert!(core.cutouts_held_off(start));
+
+        let railcom_start = core.track_powered(start);
+        assert_eq!(railcom_start, start + POWER_ON_CUTOUT_HOLDOFF);
+        assert!(core.cutouts_held_off(start));
+        assert!(core.cutouts_held_off(railcom_start - Duration::from_millis(1)));
+        assert!(!core.cutouts_held_off(railcom_start));
+
+        assert!(core.slots.set_speed(
+            address(),
+            LogicalSpeed::new(12, SpeedFormat::Speed128).unwrap(),
+            Direction::Forward
+        ));
+        let scheduled = core.next_packet();
+        assert_eq!(scheduled.class, PacketClass::Command);
+    }
+
+    #[test]
+    fn live_track_power_request_preserves_without_extending_cutout_holdoff() {
+        let mut core = SchedulerCore::new();
+        let start = Instant::from_secs(10);
+        let railcom_start = core.track_powered(start);
+
+        // A redundant resume during the hold-off keeps the original deadline.
+        let mid = start + Duration::from_secs(1);
+        assert_eq!(core.track_powered(mid), railcom_start);
+        assert!(core.cutouts_held_off(mid));
+
+        // A redundant resume once live does not re-arm the hold-off.
+        let live = railcom_start + Duration::from_secs(5);
+        assert_eq!(core.track_powered(live), live);
+        assert!(!core.cutouts_held_off(live));
+
+        // A real power cut re-arms the hold-off on the next power-on.
+        core.track_cut();
+        assert!(core.cutouts_held_off(live));
+        let next_start = core.track_powered(live + Duration::from_secs(2));
+        assert_eq!(
+            next_start,
+            live + Duration::from_secs(2) + POWER_ON_CUTOUT_HOLDOFF
+        );
+        assert!(core.cutouts_held_off(next_start - Duration::from_millis(1)));
+        assert!(!core.cutouts_held_off(next_start));
+    }
+
     #[cfg(feature = "dcc-a")]
     mod logon {
-        use embassy_time::{Duration, Instant};
-
         use super::*;
         use crate::dcc::{DecoderUid, LogonAnswer};
         use dcc_protocol::packet::LogonCommand;
@@ -503,6 +577,12 @@ mod tests {
             decoder_id: 7,
             subcommand: 0xff,
         };
+
+        /// Powers the track as if the startup hold-off ended at `NOW`, for the
+        /// tests that exercise the probe and the logon rather than the hold-off.
+        fn power_on_live(core: &mut SchedulerCore) {
+            let _ = core.track_powered(NOW - POWER_ON_CUTOUT_HOLDOFF);
+        }
 
         fn answer(core: &mut SchedulerCore, answer: LogonAnswer) -> Option<LogonEvent> {
             core.logon_answer(answer, NOW)
@@ -520,17 +600,18 @@ mod tests {
             scheduled
         }
 
-        /// Runs `turns` packets of ten milliseconds each, calling
+        /// Runs `turns` packets of ten milliseconds each from `start`, calling
         /// `before_turn` ahead of every one, and returns when the
         /// invitations went out.
-        fn invitation_times(
+        fn invitation_times_from(
             core: &mut SchedulerCore,
+            start: Instant,
             turns: u32,
             mut before_turn: impl FnMut(&mut SchedulerCore, u32),
         ) -> Vec<Instant> {
             (0..turns)
                 .filter_map(|turn| {
-                    let now = NOW + Duration::from_millis(10) * turn;
+                    let now = start + Duration::from_millis(10) * turn;
                     before_turn(core, turn);
                     let packet = emit_at(core, now).packet;
                     if let Some(id) = packet.probe_id() {
@@ -557,7 +638,7 @@ mod tests {
         fn unexpected_activity_blocks_until_a_new_power_session() {
             for first in [true, false] {
                 let mut core = SchedulerCore::new();
-                core.track_powered(NOW);
+                power_on_live(&mut core);
                 let DccPacket::ProbeReadBlock(read) = emit(&mut core).packet else {
                     panic!("expected ReadBlock")
                 };
@@ -567,7 +648,7 @@ mod tests {
                     panic!("expected GetDataStart")
                 };
                 core.probe.observed(start << 1 | u32::from(!first));
-                core.track_powered(NOW);
+                power_on_live(&mut core);
                 assert!(core.logon_status().probe_blocked);
                 answer(&mut core, LogonAnswer::Announced(UID));
                 assert_eq!(emit(&mut core).packet, DccPacket::Idle);
@@ -577,7 +658,7 @@ mod tests {
                     Some(address())
                 );
                 core.track_cut();
-                core.track_powered(NOW);
+                power_on_live(&mut core);
                 core.probe.observed(start << 1 | 1);
                 assert!(!core.logon_status().probe_blocked);
                 assert!(matches!(
@@ -590,7 +671,7 @@ mod tests {
         #[test]
         fn activity_from_an_earlier_attempt_still_blocks_the_same_session() {
             let mut core = SchedulerCore::new();
-            core.track_powered(NOW);
+            power_on_live(&mut core);
             let DccPacket::ProbeReadBlock(first) = emit(&mut core).packet else {
                 panic!()
             };
@@ -611,7 +692,7 @@ mod tests {
         #[test]
         fn a_missing_second_cutout_restarts_with_a_fresh_readblock() {
             let mut core = SchedulerCore::new();
-            core.track_powered(NOW);
+            power_on_live(&mut core);
             let DccPacket::ProbeReadBlock(read) = emit(&mut core).packet else {
                 panic!()
             };
@@ -634,6 +715,14 @@ mod tests {
                 emit_at(&mut core, later).packet,
                 DccPacket::LogonEnable { .. }
             ));
+        }
+
+        fn invitation_times(
+            core: &mut SchedulerCore,
+            turns: u32,
+            before_turn: impl FnMut(&mut SchedulerCore, u32),
+        ) -> Vec<Instant> {
+            invitation_times_from(core, NOW, turns, before_turn)
         }
 
         fn drive(core: &mut SchedulerCore, address: DccAddress) {
@@ -735,14 +824,19 @@ mod tests {
                     Direction::Forward
                 ));
             }
-            core.track_powered(NOW);
+            let railcom_start = core.track_powered(NOW);
 
             let sent_at = invitation_times(&mut core, PACKETS, |_, _| {});
 
-            // The speed commands of the twelve go first; RCN-218 wants the
-            // first invitation within a second of power-on.
+            // Cutouts stay off during the startup hold-off; once RailCom opens,
+            // the speed commands of the twelve go first and RCN-218 wants the
+            // first invitation within a second.
             let first = *sent_at.first().expect("an invitation");
-            assert!((first - NOW).as_millis() < 1_000, "first at {first:?}");
+            assert!(first >= railcom_start, "first at {first:?}");
+            assert!(
+                first.saturating_duration_since(railcom_start).as_millis() < 1_000,
+                "first at {first:?}"
+            );
             let longest_gap = sent_at
                 .windows(2)
                 .map(|pair| pair[1] - pair[0])
@@ -758,9 +852,8 @@ mod tests {
             );
         }
 
-        /// Session carried by the next invitation, sent a second later.
-        fn next_session(core: &mut SchedulerCore, turn: u32) -> u8 {
-            let now = NOW + Duration::from_secs(u64::from(turn));
+        /// Session carried by the next invitation emitted at `now`.
+        fn next_session(core: &mut SchedulerCore, now: Instant) -> u8 {
             let mut packet = emit_at(core, now).packet;
             for _ in 0..2 {
                 if let Some(id) = packet.probe_id() {
@@ -779,25 +872,46 @@ mod tests {
             let mut core = SchedulerCore::new();
             core.set_logon_identity(0x0abc, 10);
 
-            core.track_powered(NOW);
-            let first = next_session(&mut core, 0);
+            let first_start = core.track_powered(NOW);
+            let first = next_session(&mut core, first_start);
             // An app asking for power on a live track.
-            core.track_powered(NOW);
-            let same = next_session(&mut core, 1);
+            let live = first_start + Duration::from_secs(1);
+            assert_eq!(core.track_powered(live), live);
+            let same = next_session(&mut core, live);
             core.track_cut();
-            core.track_powered(NOW);
-            let second = next_session(&mut core, 2);
+            let second_start = core.track_powered(live + Duration::from_secs(1));
+            let second = next_session(&mut core, second_start);
 
             assert_eq!([first, same, second], [12, 12, 14]);
         }
 
         #[test]
+        fn probe_and_logon_wait_for_startup_cutout_holdoff() {
+            let mut core = SchedulerCore::new();
+            let railcom_start = core.track_powered(NOW);
+
+            for turn in 0..300 {
+                let now = NOW + Duration::from_millis(10) * turn;
+                let packet = emit_at(&mut core, now).packet;
+                assert!(
+                    packet.probe_id().is_none() && !matches!(packet, DccPacket::LogonEnable { .. }),
+                    "probe or logon packet during hold-off: {packet:?}"
+                );
+            }
+
+            assert!(matches!(
+                emit_at(&mut core, railcom_start).packet,
+                DccPacket::ProbeReadBlock(_)
+            ));
+        }
+
+        #[test]
         fn a_throttle_that_never_rests_does_not_delay_the_invitation() {
             let mut core = SchedulerCore::new();
-            core.track_powered(NOW);
+            let railcom_start = core.track_powered(NOW);
 
             // A new speed at every packet keeps a command waiting.
-            let sent_at = invitation_times(&mut core, 300, |core, turn| {
+            let sent_at = invitation_times_from(&mut core, railcom_start, 300, |core, turn| {
                 assert!(core.slots.set_speed(
                     address(),
                     LogicalSpeed::new((turn % 100) as u8 + 1, SpeedFormat::Speed128).unwrap(),

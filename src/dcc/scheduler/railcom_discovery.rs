@@ -78,4 +78,27 @@ mod tests {
                 .all(|packet| matches!(packet, DccPacket::BroadcastBinaryStateShort { .. }))
         );
     }
+
+    #[test]
+    fn delayed_restart_stays_silent_until_start_then_runs_full_window() {
+        let power_on = Instant::from_secs(10);
+        let start = power_on + Duration::from_secs(3);
+        let mut discovery = RailcomDiscovery::new(power_on);
+        discovery.restart(start);
+
+        assert!(!discovery.is_due(power_on));
+        assert!(!discovery.is_due(start - Duration::from_millis(1)));
+        assert!(discovery.is_due(start));
+
+        let packets: Vec<_> = (0..RAILCOM_TRACK_SEARCH_WINDOW_SECS)
+            .filter_map(|second| {
+                let now = start + Duration::from_secs(second);
+                discovery
+                    .is_due(now)
+                    .then(|| discovery.take_next_idle_packet(now))
+            })
+            .collect();
+        assert_eq!(packets.len(), RAILCOM_TRACK_SEARCH_WINDOW_SECS as usize);
+        assert!(!discovery.is_due(start + Duration::from_secs(RAILCOM_TRACK_SEARCH_WINDOW_SECS)));
+    }
 }
