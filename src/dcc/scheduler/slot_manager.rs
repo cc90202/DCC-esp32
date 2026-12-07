@@ -399,6 +399,8 @@ pub(crate) struct SlotManager {
     filler_cursor: usize,
     mutation_sequence: u64,
     paused: bool,
+    /// Keeps queued POM packets back, for the startup window without cutouts.
+    pom_deferred: bool,
     accepted_lease_epoch: Option<LeaseEpoch>,
     dequeued_authority: PacketAuthority,
 }
@@ -473,6 +475,7 @@ impl SlotManager {
             filler_cursor: 0,
             mutation_sequence: 0,
             paused: false,
+            pom_deferred: false,
             accepted_lease_epoch: None,
             dequeued_authority: PacketAuthority::None,
         }
@@ -493,6 +496,12 @@ impl SlotManager {
     /// Resume packet emission after pause.
     pub(crate) fn resume(&mut self) {
         self.paused = false;
+    }
+
+    /// Holds queued POM packets back (or releases them): while no cutout can
+    /// open, a POM would reach the decoder with its answer unseen.
+    pub(crate) fn set_pom_deferred(&mut self, deferred: bool) {
+        self.pom_deferred = deferred;
     }
 
     /// Check if scheduler is currently paused.

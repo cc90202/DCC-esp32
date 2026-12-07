@@ -90,6 +90,7 @@ pub async fn packet_scheduler_task(
         #[cfg(feature = "dcc-a")]
         logon_display.turn(&mut core, display_sender, Instant::now());
 
+        core.defer_pom_while_held_off(Instant::now());
         let scheduled = core.next_packet();
         let mut packet = scheduled.packet;
         let class = scheduled.class;
@@ -102,14 +103,8 @@ pub async fn packet_scheduler_task(
             observed_invariant_recoveries = invariant_recoveries;
         }
         let now = Instant::now();
-        let idle_discovery_due = matches!(class, PacketClass::Idle) && discovery.is_due(now);
-        let cutout_requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
-        let cutout_allowed = if cutout_requested {
-            railcom_budget.allow_cutout_for(class)
-        } else {
-            railcom_budget.note_packet_without_cutout();
-            false
-        };
+        let (idle_discovery_due, cutout_allowed) =
+            decide_cutout(&mut core, &discovery, &mut railcom_budget, class, now);
 
         if idle_discovery_due {
             if cutout_allowed {
@@ -169,6 +164,30 @@ pub async fn packet_scheduler_task(
         crate::liveness::beat(crate::liveness::Task::Scheduler);
         yield_now().await;
     }
+}
+
+/// Whether the idle packet carries a track search and whether a cutout opens.
+///
+/// Nothing opens while cutouts are held off; the packet then counts as one
+/// sent without a cutout.
+fn decide_cutout(
+    core: &mut SchedulerCore,
+    discovery: &RailcomDiscovery,
+    railcom_budget: &mut RailcomCutoutBudget,
+    class: PacketClass,
+    now: Instant,
+) -> (bool, bool) {
+    let held_off = core.cutouts_held_off(now);
+    let idle_discovery_due =
+        !held_off && matches!(class, PacketClass::Idle) && discovery.is_due(now);
+    let requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
+    let allowed = if held_off || !requested {
+        railcom_budget.note_packet_without_cutout();
+        false
+    } else {
+        railcom_budget.allow_cutout_for(class)
+    };
+    (idle_discovery_due, allowed)
 }
 
 /// Tells the display how many locomotives the apps drive, when it changed.
@@ -306,10 +325,18 @@ fn apply_command(
         CommandOutcome::Applied => {}
         CommandOutcome::Rejected => defmt::warn!("scheduler command rejected"),
         CommandOutcome::RestartRailcomDiscovery => {
-            discovery.restart(Instant::now());
-            #[cfg(feature = "dcc-a")]
-            core.track_powered(Instant::now());
-            defmt::info!("railcom discovery: restarted after track enable");
+            let now = Instant::now();
+            let railcom_start = core.track_powered(now);
+            discovery.restart(railcom_start);
+            let holdoff_ms = railcom_start.saturating_duration_since(now).as_millis();
+            if holdoff_ms > 0 {
+                defmt::info!(
+                    "railcom discovery: restarted after track enable (cutouts held off for {}ms)",
+                    holdoff_ms
+                );
+            } else {
+                defmt::info!("railcom discovery: restarted after track enable");
+            }
         }
     }
 }
