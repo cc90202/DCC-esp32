@@ -12,6 +12,6 @@ workspace = true
 anyhow         = "1"
 clap           = { version = "4.5", features = ["derive"] }
 dcc-ota-format = { workspace = true }
-ed25519-dalek  = { workspace = true, features = ["fast", "std", "zeroize"] }
+ed25519-dalek  = { workspace = true, features = ["fast", "zeroize"] }
 getrandom      = { version = "0.3", features = ["std"] }
 zeroize        = "1.8"
