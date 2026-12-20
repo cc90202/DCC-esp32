@@ -179,7 +179,10 @@ mod tests {
     fn every_idle_turn_of_the_window_is_a_track_search() {
         let packets: Vec<_> = discovery_window_packets().collect();
 
-        assert_eq!(packets.len(), RAILCOM_TRACK_SEARCH_WINDOW_SECS as usize);
+        assert_eq!(
+            packets.len(),
+            usize::try_from(RAILCOM_TRACK_SEARCH_WINDOW_SECS).unwrap()
+        );
         assert!(
             packets
                 .iter()
@@ -206,7 +209,10 @@ mod tests {
                     .then(|| discovery.take_next_idle_packet(now))
             })
             .collect();
-        assert_eq!(packets.len(), RAILCOM_TRACK_SEARCH_WINDOW_SECS as usize);
+        assert_eq!(
+            packets.len(),
+            usize::try_from(RAILCOM_TRACK_SEARCH_WINDOW_SECS).unwrap()
+        );
         assert!(!discovery.is_due(start + Duration::from_secs(RAILCOM_TRACK_SEARCH_WINDOW_SECS)));
     }
 }

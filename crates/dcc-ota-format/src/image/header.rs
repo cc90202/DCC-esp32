@@ -31,6 +31,14 @@ pub(crate) const IMAGE_HEADER_LEN: u32 = 24;
 pub(crate) const SEGMENT_HEADER_LEN: u32 = 8;
 /// Offset of a segment's length inside its header.
 pub(crate) const SEGMENT_LEN_AT: usize = 4;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const SEGMENT_LEN_AT_U32: u32 = {
+    assert!(SEGMENT_LEN_AT <= u32::MAX as usize);
+    SEGMENT_LEN_AT as u32
+};
 /// Offset of the first segment's length in the image.
 pub(crate) const FIRST_SEGMENT_LEN_AT: usize = IMAGE_HEADER_LEN as usize + SEGMENT_LEN_AT;
 /// The descriptor alone fills 256 bytes of the first segment.
@@ -200,7 +208,7 @@ impl Prefix {
             if offset > ImageLen::MAX.get() - SEGMENT_HEADER_LEN {
                 return Err(ImageError::Malformed.into());
             }
-            offset = segment_end(offset, read_u32(offset + SEGMENT_LEN_AT as u32)?)?;
+            offset = segment_end(offset, read_u32(offset + SEGMENT_LEN_AT_U32)?)?;
         }
         let end = trailer_end(offset, self.header)?;
         ImageLen::new(end).ok_or_else(|| ImageError::Malformed.into())

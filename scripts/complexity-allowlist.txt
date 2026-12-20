@@ -9,4 +9,3 @@
 20 src/track_output.rs::cutout_timer_interrupt::<anonymous>
 20 crates/z21/src/parsing.rs::parse_xbus
 16 src/dcc/scheduler/slot_manager/locomotives.rs::SlotManager::handle_loco_request
-16 src/short_detector.rs::short_detector_task

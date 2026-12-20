@@ -22,10 +22,18 @@ pub const DCC_ZERO_LOW_US: u16 = 100;
 /// NMRA S-9.1 requires 14+ but modern decoders (especially ESU LokSound)
 /// synchronise more reliably with a longer preamble. DCC-EX uses 20-22.
 pub const PREAMBLE_BITS: usize = 20;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const PREAMBLE_BITS_U32: u32 = {
+    assert!(PREAMBLE_BITS <= u32::MAX as usize);
+    PREAMBLE_BITS as u32
+};
 
 /// Duration of the fixed packet preamble in microseconds.
 pub const PREAMBLE_DURATION_US: u32 =
-    PREAMBLE_BITS as u32 * (DCC_ONE_HIGH_US as u32 + DCC_ONE_LOW_US as u32);
+    PREAMBLE_BITS_U32 * (DCC_ONE_HIGH_US as u32 + DCC_ONE_LOW_US as u32);
 
 /// Pulses in the tail of the longest packet: the start bit, eight data bits
 /// per byte, a separator bit between consecutive bytes, and the end bit.

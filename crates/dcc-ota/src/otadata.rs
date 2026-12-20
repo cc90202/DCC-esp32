@@ -20,6 +20,14 @@ const SECTORS: usize = 2;
 const ENTRY_LEN: usize = 32;
 const STATE_AT: usize = 24;
 const CRC_AT: usize = 28;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const CRC_AT_U32: u32 = {
+    assert!(CRC_AT <= u32::MAX as usize);
+    CRC_AT as u32
+};
 /// `ESP_OTA_IMG_INVALID`: the bootloader never boots this entry.
 const INVALID: u32 = 3;
 /// `ESP_OTA_IMG_ABORTED`: the bootloader never boots this entry.
@@ -152,7 +160,7 @@ pub(crate) fn select<F: NorFlash>(
     storage::write(flash, base, &entry[..CRC_AT])?;
     verify(flash, base, &entry)?;
     entry[CRC_AT..].copy_from_slice(&crc(seq).to_le_bytes());
-    storage::write(flash, base + CRC_AT as u32, &entry[CRC_AT..])?;
+    storage::write(flash, base + CRC_AT_U32, &entry[CRC_AT..])?;
     Ok(verify(flash, base, &entry)?)
 }
 

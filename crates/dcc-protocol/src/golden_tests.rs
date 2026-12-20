@@ -54,6 +54,7 @@ fn binary_state(address: u8) -> BinaryStateAddress {
 
 /// Builder A: packet literals and the bytes `to_bytes()` produced for them.
 #[rustfmt::skip]
+#[expect(clippy::too_many_lines, reason = "literal golden vectors form a single reference table with no control flow")]
 fn golden_packets_a() -> Vec<(&'static str, DccPacket, &'static [u8])> {
     std::vec![
         ("idle", DccPacket::Idle, &[0xFF, 0x00, 0xFF]),

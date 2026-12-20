@@ -147,20 +147,18 @@ async fn report_and_wait(
 }
 
 #[cfg(target_arch = "riscv32")]
-#[embassy_executor::task]
-pub async fn short_detector_task(
-    mut pin: Input<'static>,
-    fault_sender: FaultEventSender,
-    mut fault_state_receiver: FaultStateReceiver,
+async fn initialize_short_detector(
+    pin: &Input<'static>,
+    fault_sender: &FaultEventSender,
     ready_sender: BootReadySender,
-) -> ! {
+) {
     // Boot blanking: ignore transients from WiFi radio startup and DCC stabilization.
     Timer::after(Duration::from_millis(TRACK_SHORT_BOOT_BLANKING_MS)).await;
 
     let initial_low = pin.is_low();
-    if initial_low && confirm_short(&pin).await {
+    if initial_low && confirm_short(pin).await {
         // A persistent LOW after blanking means the track is already faulted.
-        report_track_short(&fault_sender).await;
+        report_track_short(fault_sender).await;
     }
 
     announce_ready(ready_sender, BootReadyEvent::ShortDetector).await;
@@ -171,6 +169,17 @@ pub async fn short_detector_task(
         TRACK_SHORT_BOOT_BLANKING_MS,
         initial_state
     );
+}
+
+#[cfg(target_arch = "riscv32")]
+#[embassy_executor::task]
+pub async fn short_detector_task(
+    mut pin: Input<'static>,
+    fault_sender: FaultEventSender,
+    mut fault_state_receiver: FaultStateReceiver,
+    ready_sender: BootReadySender,
+) -> ! {
+    initialize_short_detector(&pin, &fault_sender, ready_sender).await;
 
     let mut fault_state = fault_state_receiver.get().await;
 

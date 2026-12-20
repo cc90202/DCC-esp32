@@ -645,7 +645,7 @@ mod tests {
         /// Powers the track as if the startup hold-off ended at `NOW`, for the
         /// tests that exercise the probe and the logon rather than the hold-off.
         fn power_on_live(core: &mut SchedulerCore) {
-            let _ = core.track_powered(NOW - POWER_ON_CUTOUT_HOLDOFF);
+            let _holdoff_end = core.track_powered(NOW - POWER_ON_CUTOUT_HOLDOFF);
         }
 
         fn answer(core: &mut SchedulerCore, answer: LogonAnswer) -> Option<LogonEvent> {
@@ -912,7 +912,7 @@ mod tests {
             assert!(longest_gap.as_millis() <= 300, "gap of {longest_gap:?}");
             // And no more of the track than that takes: one packet in 25.
             assert!(
-                sent_at.len() as u32 * 25 <= PACKETS + 25,
+                u32::try_from(sent_at.len()).unwrap() * 25 <= PACKETS + 25,
                 "{} sent",
                 sent_at.len()
             );

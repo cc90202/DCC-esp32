@@ -40,6 +40,10 @@ pub(crate) fn check_geometry<F: NorFlash>(flash: &F, end: usize) -> Result<(), F
 }
 
 /// Start of sector `index` of a region starting at `base`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the journal and boot-selection regions have exactly two sectors, indexed 0 and 1"
+)]
 pub(crate) fn sector(base: u32, index: usize) -> u32 {
     base + index as u32 * SECTOR_LEN
 }
@@ -80,7 +84,7 @@ pub(crate) fn verify<F: ReadNorFlash>(
 ) -> Result<(), FlashError> {
     let mut chunk = [0; 64];
     for (index, part) in expected.chunks(chunk.len()).enumerate() {
-        let at = offset + (index * chunk.len()) as u32;
+        let at = offset + u32::try_from(index * chunk.len()).map_err(|_| FlashError::Unsuitable)?;
         read(flash, at, &mut chunk[..part.len()])?;
         if chunk[..part.len()] != *part {
             return Err(FlashError::ReadBack);
@@ -104,7 +108,11 @@ pub(crate) fn verify_erased<F: ReadNorFlash>(
     const CHUNK: [u8; 64] = [ERASED; 64];
     for done in (0..len).step_by(CHUNK.len()) {
         let n = (len - done).min(CHUNK.len());
-        verify(flash, offset + done as u32, &CHUNK[..n])?;
+        verify(
+            flash,
+            offset + u32::try_from(done).map_err(|_| FlashError::Unsuitable)?,
+            &CHUNK[..n],
+        )?;
     }
     Ok(())
 }

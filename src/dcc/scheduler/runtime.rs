@@ -210,8 +210,13 @@ fn report_slot_count(core: &SchedulerCore, display: DisplaySender, shown: &mut u
     let slot_count = core.slot_count();
     if slot_count != *shown {
         *shown = slot_count;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "slot_count is bounded by the fixed twelve-slot capacity"
+        )]
+        let count = slot_count as u8;
         if display
-            .try_send(DisplayEvent::ActiveLocoCount(slot_count as u8))
+            .try_send(DisplayEvent::ActiveLocoCount(count))
             .is_err()
         {
             defmt::warn!("scheduler: active loco display event dropped");
@@ -290,7 +295,9 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
             if late {
                 // Missing it costs a few seconds of notice; the address is
                 // in the status picture either way.
-                let _ = display.try_send(DisplayEvent::NewLoco(address.value()));
+                display
+                    .try_send(DisplayEvent::NewLoco(address.value()))
+                    .ok();
             }
         }
         Some(LogonEvent::Failed { uid, command }) => {

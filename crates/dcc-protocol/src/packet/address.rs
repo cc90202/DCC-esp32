@@ -8,6 +8,7 @@
 //! these helpers must inline into their callers, which may run from RAM and
 //! cannot afford a call into a separately placed function.
 
+use super::DCC_MAX_PACKET_BYTES;
 use heapless::Vec;
 
 /// Flag bits of the first byte of a long address in a DCC packet (NMRA S-9.2.1).
@@ -96,7 +97,7 @@ impl DccAddress {
     #[must_use]
     pub fn from_magnitude(addr: u16) -> Option<Self> {
         match addr {
-            short @ 1..=Self::SHORT_MAX => Self::new_short(short as u8),
+            short @ 1..=Self::SHORT_MAX => Self::new_short(u8::try_from(short).ok()?),
             long @ Self::LONG_MIN..=Self::LONG_MAX => Self::new_long(long),
             _ => None,
         }
@@ -163,19 +164,35 @@ impl DccAddress {
         }
     }
 
-    /// Encode address to bytes according to NMRA S-9.2
-    pub(super) fn to_bytes(self) -> Vec<u8, 2> {
-        match self.kind {
-            AddressKind::Short(addr) => Vec::from_array([addr]),
-            AddressKind::Long(addr) => {
-                // Long address format: 11AAAAAA AAAAAAAA
-                // Top 6 bits in first byte (with 0xC0 prefix)
-                // Bottom 8 bits in second byte
-                let high = LONG_ADDRESS_PREFIX | ((addr >> 8) as u8);
-                let low = (addr & 0xFF) as u8;
-                Vec::from_array([high, low])
-            }
+    /// Encodes an addressed payload with statically bounded length and XOR checksum.
+    #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "the compile-time size assertion reserves room for both address bytes, all payload bytes and the XOR checksum"
+    )]
+    pub(super) fn encode_payload<const N: usize>(
+        self,
+        payload: [u8; N],
+    ) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+        const {
+            assert!(N + 3 <= DCC_MAX_PACKET_BYTES);
         }
+        let (mut bytes, seed) = match self.kind {
+            AddressKind::Short(addr) => (Vec::from_array([addr]), addr),
+            AddressKind::Long(addr) => {
+                let [high, low] = addr.to_be_bytes();
+                let high = high | LONG_ADDRESS_PREFIX;
+                (Vec::from_array([high, low]), high ^ low)
+            }
+        };
+        let checksum = payload.iter().fold(seed, |sum, &byte| sum ^ byte);
+        bytes
+            .extend_from_slice(&payload)
+            .expect("bounded payload fits");
+        bytes
+            .push(checksum)
+            .expect("bounded payload and checksum fit");
+        bytes
     }
 }
 

@@ -104,7 +104,7 @@ pub(super) fn xbus_checksum(data: &[u8]) -> u8 {
 pub(super) fn parse_loco_address(high: u8, low: u8) -> Option<DccAddress> {
     let magnitude = (u16::from(high & 0x3f) << 8) | u16::from(low);
     match magnitude {
-        1..=127 => DccAddress::new_short(magnitude as u8),
+        1..=127 => DccAddress::new_short(u8::try_from(magnitude).ok()?),
         128..=10239 if high & 0xc0 == 0xc0 => DccAddress::new_long(magnitude),
         _ => None,
     }
@@ -143,14 +143,9 @@ pub(super) fn write_xbus_checksum(buf: &mut [u8], xbus_start: usize, xbus_payloa
 }
 
 pub(super) fn write_loco_address_be(address: DccAddress, out: &mut [u8], pos: usize) {
-    let raw = address.value();
-    if address.is_long() {
-        out[pos] = 0xC0 | ((raw >> 8) as u8);
-        out[pos + 1] = (raw & 0xFF) as u8;
-    } else {
-        out[pos] = 0x00;
-        out[pos + 1] = raw as u8;
-    }
+    let [high, low] = address.value().to_be_bytes();
+    out[pos] = if address.is_long() { 0xC0 | high } else { 0x00 };
+    out[pos + 1] = low;
 }
 
 /// The 10-bit wire form of a CV: its number minus one.

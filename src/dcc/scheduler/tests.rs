@@ -660,7 +660,7 @@ fn test_new_slot_defaults() {
     assert!(mgr.is_empty());
     assert_eq!(mgr.slot_count(), 0);
 
-    let _ = mgr.set_speed(addr(3), ls(0, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(0, SpeedFormat::Speed28), Direction::Forward));
     assert_eq!(mgr.slot_count(), 1);
 }
 
@@ -757,8 +757,8 @@ fn test_capacity_limit() {
 #[test]
 fn test_emergency_stop_all() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Reverse);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Reverse));
 
     mgr.build_next_packet();
     mgr.build_next_packet();
@@ -786,8 +786,8 @@ fn test_emergency_stop_all() {
 #[test]
 fn test_emergency_stop_single() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Forward));
 
     mgr.build_next_packet();
     mgr.build_next_packet();
@@ -839,7 +839,7 @@ fn twelve_individual_stops_each_get_a_first_packet_within_one_pass() {
         let DccPacket::Speed128 { address, .. } = mgr.build_next_packet().unwrap() else {
             panic!("expected a Speed128 stop packet");
         };
-        *slot = address.value() as u8;
+        *slot = u8::try_from(address.value()).unwrap();
     }
     first_pass.sort_unstable();
     assert_eq!(first_pass, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
@@ -852,17 +852,20 @@ fn dirty_cursor_wraps_and_skips_clean_slots() {
     drain_pending_slot_transmissions(&mut mgr);
 
     let retarget = |mgr: &mut SlotManager, value: u8| {
-        let _ = mgr.handle_loco_request(LocoRequest::SetSpeed {
-            address: addr(value),
-            speed: ls(value + 50, SpeedFormat::Speed128),
-            direction: Direction::Forward,
-        });
+        assert!(matches!(
+            mgr.handle_loco_request(LocoRequest::SetSpeed {
+                address: addr(value),
+                speed: ls(value + 50, SpeedFormat::Speed128),
+                direction: Direction::Forward,
+            }),
+            LocoRequestResult::Updated(_)
+        ));
     };
     let next_dirty = |mgr: &mut SlotManager| {
         let DccPacket::Speed128 { address, .. } = mgr.build_next_packet().unwrap() else {
             panic!("expected a Speed128 packet");
         };
-        address.value() as u8
+        u8::try_from(address.value()).unwrap()
     };
 
     retarget(&mut mgr, 5);
@@ -885,14 +888,14 @@ fn test_build_next_packet_empty() {
 #[test]
 fn test_dirty_priority() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(10, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(2), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(10, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(2), ls(20, SpeedFormat::Speed28), Direction::Forward));
 
     for _ in 0..2 {
         let _ = mgr.build_next_packet();
     }
 
-    let _ = mgr.set_speed(addr(2), ls(25, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(2), ls(25, SpeedFormat::Speed28), Direction::Forward));
 
     // The last packet went to loco 2, so its new speed waits one turn, which
     // goes to loco 1's refresh.
@@ -911,9 +914,9 @@ fn test_dirty_priority() {
 #[test]
 fn test_round_robin_fairness() {
     let mut mgr = SlotManager::new();
-    let n = 4;
-    for i in 1..=(n as u8) {
-        let _ = mgr.set_speed(addr(i), ls(i * 5, SpeedFormat::Speed28), Direction::Forward);
+    let n = 4u8;
+    for i in 1..=n {
+        assert!(mgr.set_speed(addr(i), ls(i * 5, SpeedFormat::Speed28), Direction::Forward));
     }
 
     for _ in 0..n {
@@ -941,12 +944,12 @@ fn test_round_robin_fairness() {
 #[test]
 fn test_speed128_format() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed_with_format(
+    assert!(mgr.set_speed_with_format(
         addr(3),
         ls(100, SpeedFormat::Speed128),
         Direction::Forward,
         SpeedFormat::Speed128,
-    );
+    ));
 
     let p = mgr.build_next_packet().unwrap();
     let DccPacket::Speed128 {
@@ -965,7 +968,7 @@ fn test_speed128_format() {
 #[test]
 fn test_dirty_cleared_after_build() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     let p1 = mgr.build_next_packet().unwrap();
     let DccPacket::Speed28 { address, .. } = p1 else {
@@ -979,7 +982,7 @@ fn test_dirty_cleared_after_build() {
     };
     assert_eq!(address, addr(1));
 
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Reverse);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Reverse));
     assert_eq!(mgr.build_next_packet(), None);
     let p3 = mgr.build_next_packet().unwrap();
     let DccPacket::Speed28 {
@@ -1011,7 +1014,7 @@ fn test_set_function_generates_function_packets() {
 #[test]
 fn test_function_refresh_fairness_speed_then_function() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
     let _ = set_function(&mut mgr, addr(1), 1, true);
 
     drain_pending_slot_transmissions(&mut mgr);
@@ -1033,8 +1036,8 @@ fn test_function_refresh_fairness_speed_then_function() {
 #[test]
 fn test_emergency_stop_preempts_dirty_queue() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Forward));
     let _ = set_function(&mut mgr, addr(1), 1, true);
 
     // Queue a global e-stop after normal dirty traffic exists.
@@ -1048,8 +1051,8 @@ fn test_emergency_stop_preempts_dirty_queue() {
 #[test]
 fn test_emergency_stop_single_does_not_target_others() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Reverse);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(2), ls(15, SpeedFormat::Speed28), Direction::Reverse));
 
     // Drain initial dirty speed packets.
     let _ = mgr.build_next_packet();
@@ -1074,14 +1077,14 @@ fn test_emergency_stop_single_does_not_target_others() {
 #[test]
 fn test_request_emergency_stop_unknown_address_is_rejected() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
     assert!(!mgr.request_emergency_stop(addr(2)));
 }
 
 #[test]
 fn test_recovery_after_emergency_stop() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(1), ls(20, SpeedFormat::Speed28), Direction::Forward));
     let _ = mgr.build_next_packet(); // drain initial dirty
 
     assert!(mgr.request_emergency_stop(addr(1)));
@@ -1090,7 +1093,7 @@ fn test_recovery_after_emergency_stop() {
 
     // New command after e-stop should be emitted as dirty speed update, one
     // idle turn after the e-stop packet to the same address.
-    let _ = mgr.set_speed(addr(1), ls(12, SpeedFormat::Speed28), Direction::Reverse);
+    assert!(mgr.set_speed(addr(1), ls(12, SpeedFormat::Speed28), Direction::Reverse));
     assert_eq!(mgr.build_next_packet(), None);
     let p2 = mgr.build_next_packet().unwrap();
     let DccPacket::Speed28 {
@@ -1316,7 +1319,7 @@ fn test_pause_stops_emission() {
     let mut mgr = SlotManager::new();
     assert!(!mgr.is_paused());
 
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     // Normal emission works
     assert!(mgr.build_next_packet().is_some());
@@ -1331,7 +1334,7 @@ fn test_pause_stops_emission() {
 #[test]
 fn test_resume_restarts_emission() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     mgr.pause();
     assert!(mgr.build_next_packet().is_none());
@@ -1344,13 +1347,13 @@ fn test_resume_restarts_emission() {
 #[test]
 fn test_pause_preserves_slot_state() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
     let _ = mgr.build_next_packet(); // Drain dirty
 
     mgr.pause();
 
     // Update state during pause
-    let _ = mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Reverse);
+    assert!(mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Reverse));
     assert_eq!(mgr.slot_count(), 1);
 
     // No emission during pause
@@ -1376,15 +1379,15 @@ fn test_pause_preserves_slot_state() {
 #[test]
 fn test_pause_resume_emits_dirty_first() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
-    let _ = mgr.set_speed(addr(5), ls(15, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
+    assert!(mgr.set_speed(addr(5), ls(15, SpeedFormat::Speed28), Direction::Forward));
     let _ = mgr.build_next_packet(); // Drain one dirty
     let _ = mgr.build_next_packet(); // Drain second dirty
 
     mgr.pause();
 
     // Make addr(3) dirty during pause
-    let _ = mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Forward));
 
     mgr.resume();
 
@@ -1400,7 +1403,7 @@ fn test_pause_resume_emits_dirty_first() {
 #[test]
 fn test_dirty_speed_retries_non_zero_speed() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     let packet = mgr.build_next_packet().expect("expected speed packet");
     let DccPacket::Speed28 { address, speed, .. } = packet else {
@@ -1413,10 +1416,10 @@ fn test_dirty_speed_retries_non_zero_speed() {
 #[test]
 fn test_dirty_speed_retries_stop_longer() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(20, SpeedFormat::Speed28), Direction::Forward));
     let _ = mgr.build_next_packet();
 
-    let _ = mgr.set_speed(addr(3), ls(0, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(0, SpeedFormat::Speed28), Direction::Forward));
 
     // One idle turn after the speed packet to the same address, then the
     // identical stop copies back to back.
@@ -1434,7 +1437,7 @@ fn test_dirty_speed_retries_stop_longer() {
 #[test]
 fn test_pause_via_apply_command() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     assert!(mgr.apply_command(SchedulerCommand::Pause));
     assert!(mgr.is_paused());
@@ -1448,7 +1451,7 @@ fn test_pause_via_apply_command() {
 #[test]
 fn test_multiple_pause_resume_cycles() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
     let _ = mgr.build_next_packet(); // Drain dirty
 
     // Cycle 1
@@ -1467,7 +1470,7 @@ fn test_multiple_pause_resume_cycles() {
 #[test]
 fn test_program_on_main_emits_once_before_normal_traffic() {
     let mut mgr = SlotManager::new();
-    let _ = mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward);
+    assert!(mgr.set_speed(addr(3), ls(10, SpeedFormat::Speed28), Direction::Forward));
 
     assert!(mgr.program_on_main(
         pom_id(1),
@@ -1552,7 +1555,7 @@ fn test_same_pom_request_cannot_change_target_or_operation() {
 fn test_program_on_main_rejects_when_queue_full() {
     let mut mgr = SlotManager::new();
 
-    for cv in 1..=PENDING_POM_CAPACITY as u16 {
+    for cv in 1..=u16::try_from(PENDING_POM_CAPACITY).unwrap() {
         assert!(mgr.program_on_main(
             pom_id(3),
             DccPacket::PomReadByte {
@@ -2279,7 +2282,8 @@ fn stopped_slots_keep_their_function_refresh_within_the_limit_beside_moving_slot
     drain_pending_slot_transmissions(&mut mgr);
 
     // Same packet-time model as the function budget: 10 ms with a full table.
-    let max_gap_turns = (MAX_FUNCTION_REFRESH_MS / scheduler_tick_ms_for_slot_count(12)) as usize;
+    let max_gap_turns =
+        usize::try_from(MAX_FUNCTION_REFRESH_MS / scheduler_tick_ms_for_slot_count(12)).unwrap();
     let mut last_function_turn = [None; 12];
     for turn in 0..2000usize {
         if let DccPacket::FunctionGroup { address, .. } = next_or_idle(&mut mgr) {

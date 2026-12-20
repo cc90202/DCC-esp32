@@ -257,7 +257,7 @@ pub(crate) mod tests {
             slot,
             Version::new(1, minor, 0),
             ImageLen::new(8192).unwrap(),
-            Digest::new([minor as u8; 32]),
+            Digest::new([u8::try_from(minor).unwrap(); 32]),
         )
     }
 

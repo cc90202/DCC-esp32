@@ -69,6 +69,10 @@ impl Version {
 /// Reads one decimal component starting at `start`; returns it and the
 /// index after its last digit. Empty components and leading zeroes are not
 /// canonical.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "each decimal digit is checked against u16::MAX before the conversion"
+)]
 const fn component(bytes: &[u8], start: usize) -> Result<(u16, usize), VersionError> {
     let mut at = start;
     let mut value: u32 = 0;

@@ -56,7 +56,8 @@ pub(crate) fn notify(notice: Notice) {
         f.display
     });
     if let Some(display) = display {
-        let _ = display.try_send(DisplayEvent::Message(row(notice)));
+        // A full display queue must not block OTA state transitions.
+        display.try_send(DisplayEvent::Message(row(notice))).ok();
     }
 }
 

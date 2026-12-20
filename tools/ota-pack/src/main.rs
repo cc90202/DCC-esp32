@@ -143,7 +143,8 @@ fn create(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
         .and_then(|()| fs::hard_link(&temporary, path))
         .with_context(|| format!("create {}", path.display()));
     // Only the temporary file this call created is removed.
-    let _ = fs::remove_file(&temporary);
+    // Cleanup is best effort; preserve the outcome of publishing the file.
+    fs::remove_file(&temporary).ok();
     published
 }
 

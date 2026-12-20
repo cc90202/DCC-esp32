@@ -124,6 +124,10 @@ pub const fn group_of(function: FunctionIndex) -> FunctionGroupKind {
 /// F0 lands in bit 4 of G1 (NMRA FL position); every other function lands at
 /// its offset from the group's first function.
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "each group layout contains at most eight consecutive data bits; the shift moves them to the low byte"
+)]
 pub const fn group_bits(functions: FunctionState, kind: FunctionGroupKind) -> u8 {
     let functions = functions.bits();
     let layout = GROUP_LAYOUTS[kind.index() as usize];

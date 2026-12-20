@@ -260,7 +260,7 @@ mod tests {
             let mut flash = base.clone();
             flash.cut = Some((call, prefix));
             // Whether it reports success or not, the next boot must be safe.
-            let _ = abort(&mut flash, ready, Slot::A, Ending::Aborted);
+            let _interrupted = abort(&mut flash, ready, Slot::A, Ending::Aborted);
             flash.cut = None;
             let action = next_boot(&mut flash, &ready);
             assert!(action.is_ok(), "call {call}, prefix {prefix}: {action:?}");
@@ -279,7 +279,7 @@ mod tests {
             Ok(BootAction::RunStopped(_))
         ));
         every_cut_boots(&base, &trying, |flash| {
-            let _ = restore(flash, rolled_back, Slot::B);
+            let _interrupted = restore(flash, rolled_back, Slot::B);
         });
     }
 
@@ -309,7 +309,7 @@ mod tests {
         let installed = install(&mut base, image(Slot::A, 0)).unwrap();
         base.start_log();
         every_cut_boots(&base, &installed, |flash| {
-            let _ = begin(flash, installed, image(Slot::B, 1));
+            let _interrupted = begin(flash, installed, image(Slot::B, 1));
         });
     }
 
@@ -318,7 +318,7 @@ mod tests {
         let (mut base, trying) = on_trial();
         base.start_log();
         every_cut_boots(&base, &trying, |flash| {
-            let _ = confirm(flash, trying, Slot::B);
+            let _interrupted = confirm(flash, trying, Slot::B);
         });
         let mut done = base.clone();
         let confirmed = confirm(&mut done, trying, Slot::B).unwrap();

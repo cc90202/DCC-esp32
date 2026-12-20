@@ -415,6 +415,10 @@ fn schedule_timer_us_fast(hw: &mut TrackOutputHw, delay_us: u32) -> bool {
 }
 
 #[inline(always)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "microsecond timestamps intentionally wrap modulo 2^32; deadline arithmetic uses wrapping subtraction"
+)]
 fn now_us() -> u32 {
     Instant::now().duration_since_epoch().as_micros() as u32
 }
@@ -664,6 +668,21 @@ pub(crate) fn request_cutout_from_isr(request: CutoutRequest) -> bool {
     scheduled
 }
 
+/// Publish and count the opened window after the UART receive window is armed.
+#[inline(always)]
+fn record_cutout_opened(packet_sequence: PacketSequence) {
+    let pending_metadata =
+        PackedRailcomPacketMetadata::from_raw(PENDING_CUTOUT_METADATA.load(Ordering::Acquire));
+    push_cutout_event_from_isr(CutoutRuntimeEvent::Opened {
+        packet_sequence,
+        cutout: pending_metadata.cutout(),
+        target_address: pending_metadata.target_address(),
+        pom_request_id: pending_metadata
+            .pom_request_id(PENDING_CUTOUT_POM_REQUEST_ID.load(Ordering::Acquire)),
+    });
+    CUTOUT.cutout_started_count.fetch_add(1, Ordering::Relaxed);
+}
+
 #[handler(priority = Priority::Priority3)]
 #[ram]
 fn cutout_timer_interrupt() {
@@ -713,17 +732,7 @@ fn cutout_timer_interrupt() {
                     #[cfg(feature = "dcc-a")]
                     start_probe_capture();
                     open_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel1);
-                    let pending_metadata = PackedRailcomPacketMetadata::from_raw(
-                        PENDING_CUTOUT_METADATA.load(Ordering::Acquire),
-                    );
-                    push_cutout_event_from_isr(CutoutRuntimeEvent::Opened {
-                        packet_sequence,
-                        cutout: pending_metadata.cutout(),
-                        target_address: pending_metadata.target_address(),
-                        pom_request_id: pending_metadata
-                            .pom_request_id(PENDING_CUTOUT_POM_REQUEST_ID.load(Ordering::Acquire)),
-                    });
-                    CUTOUT.cutout_started_count.fetch_add(1, Ordering::Relaxed);
+                    record_cutout_opened(packet_sequence);
                 } else {
                     cutout_off_fast(hw);
                     CUTOUT
