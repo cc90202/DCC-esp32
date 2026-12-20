@@ -21,7 +21,8 @@ static FLASH: OnceLock<Mutex<CriticalSectionRawMutex, Flash>> = OnceLock::new();
 
 /// Opens the flash; later calls are ignored.
 pub(crate) fn init(peripheral: esp_hal::peripherals::FLASH<'static>) {
-    let _ = FLASH.init(Mutex::new(FlashStorage::new(peripheral)));
+    // OnceLock keeps the first driver if initialization has already happened.
+    FLASH.init(Mutex::new(FlashStorage::new(peripheral))).ok();
 }
 
 /// Locks the flash; `None` before [`init`].

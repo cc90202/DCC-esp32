@@ -197,71 +197,45 @@ pub const DCC_MAX_PACKET_BYTES: usize = 11;
 /// assignment that leaves the decoder's own address CVs untouched.
 const LOGON_ASSIGN_TEMPORARY: u8 = 0xC0;
 
-/// Builder for DCC packet byte sequences with incremental XOR checksum.
-struct PacketBytes {
-    bytes: Vec<u8, DCC_MAX_PACKET_BYTES>,
-    checksum: u8,
+/// A complete fixed-size frame, with the final byte reserved for its XOR checksum.
+#[inline]
+fn frame<const N: usize>(mut bytes: [u8; N]) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    const {
+        assert!(N >= 3 && N <= DCC_MAX_PACKET_BYTES);
+    }
+    bytes[N - 1] = bytes[..N - 1]
+        .iter()
+        .fold(0, |checksum, &byte| checksum ^ byte);
+    Vec::from_array(bytes)
 }
 
-impl PacketBytes {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            checksum: 0,
-        }
-    }
+/// RCN-218 frames reserve the last two bytes for CRC8 and XOR respectively.
+fn logon_frame<const N: usize>(mut bytes: [u8; N]) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    bytes[N - 2] = crate::logon::crc8_dallas_maxim(&bytes[..N - 2]);
+    frame(bytes)
+}
 
-    #[expect(
-        clippy::expect_used,
-        reason = "every packet variant encodes to at most DCC_MAX_PACKET_BYTES; an overflow is an encoder bug"
-    )]
-    fn push(&mut self, byte: u8) {
-        self.bytes
-            .push(byte)
-            .expect("packet payload must fit DCC_MAX_PACKET_BYTES");
-        self.checksum ^= byte;
+fn function_group_frame(
+    address: DccAddress,
+    kind: FunctionGroupKind,
+    bits: u8,
+) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    let data = bits & kind.data_mask();
+    match kind {
+        FunctionGroupKind::G1 => address.encode_payload([0x80 | data]),
+        FunctionGroupKind::G2a => address.encode_payload([0xB0 | data]),
+        FunctionGroupKind::G2b => address.encode_payload([0xA0 | data]),
+        FunctionGroupKind::G3 => address.encode_payload([0xDE, data]),
+        FunctionGroupKind::G4 => address.encode_payload([0xDF, data]),
     }
+}
 
-    fn push_address(&mut self, address: DccAddress) {
-        let address_bytes = address.to_bytes();
-        for byte in address_bytes {
-            self.push(byte);
-        }
-    }
-
-    /// Starts an RCN-218 packet for one decoder: address 254, the instruction
-    /// with the top four bits of the 12-bit manufacturer id, its low byte,
-    /// and the 32-bit decoder id.
-    fn push_logon_target(&mut self, instruction: u8, manufacturer_id: u16, decoder_id: u32) {
-        let [manufacturer_high, manufacturer_low] = manufacturer_id.to_be_bytes();
-        self.push(254);
-        self.push(instruction | (manufacturer_high & 0x0F));
-        self.push(manufacturer_low);
-        for byte in decoder_id.to_be_bytes() {
-            self.push(byte);
-        }
-    }
-
-    /// Appends the Dallas/Maxim CRC8 of the bytes pushed so far.
-    ///
-    /// Used by RCN-218 automatic-logon packets of six or more bytes
-    /// (`LogonSelect`, `LogonAssign`), which carry a CRC8 byte ahead of the
-    /// usual trailing XOR checksum.
-    fn push_crc8(&mut self) {
-        let crc = crate::logon::crc8_dallas_maxim(&self.bytes);
-        self.push(crc);
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "every packet variant encodes to at most DCC_MAX_PACKET_BYTES; an overflow is an encoder bug"
-    )]
-    fn finalize(mut self) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
-        self.bytes
-            .push(self.checksum)
-            .expect("packet checksum must fit DCC_MAX_PACKET_BYTES");
-        self.bytes
-    }
+/// CV instruction and data bytes for Direct Mode (NMRA S-9.2.2) or POM (S-9.2.1).
+/// The zero-based CV address occupies the low two instruction bits and the
+/// following byte; the prefix supplies the operation bits.
+fn cv_payload(cv: u16, op_prefix: u8, value: u8) -> [u8; 3] {
+    let [high, low] = (cv - 1).to_be_bytes();
+    [op_prefix | (high & 0b11), low, value]
 }
 
 impl DccPacket {
@@ -351,15 +325,6 @@ impl DccPacket {
         0b0100_0001 | Self::direction_mask(direction, 0b0010_0000)
     }
 
-    /// Encodes a validated 1-based CV number into the two on-wire bytes used by
-    /// Direct Mode (S-9.2.2) and POM (S-9.2.1) packets.
-    fn encode_cv_addr(cv: u16, op_prefix: u8) -> (u8, u8) {
-        let wire_cv = cv - 1;
-        let cv_high = op_prefix | (((wire_cv >> 8) & 0b11) as u8);
-        let cv_low = (wire_cv & 0xFF) as u8;
-        (cv_high, cv_low)
-    }
-
     /// Helper function for tests - create an idle packet.
     #[cfg(test)]
     pub fn idle() -> Self {
@@ -408,153 +373,106 @@ impl DccPacket {
     /// speed, address and CV ranges are enforced by the field newtypes.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
-        let mut packet = PacketBytes::new();
-
         match *self {
-            Self::Idle => {
-                // Idle packet: {preamble} 0 11111111 0 00000000 0 EEEEEEEE 1
-                packet.push(0xFF);
-                packet.push(0x00);
-            }
-            Self::Reset => {
-                // Reset packet: {preamble} 0 00000000 0 00000000 0 EEEEEEEE 1
-                packet.push(0x00);
-                packet.push(0x00);
-            }
+            Self::Idle => Vec::from_array([0xFF, 0x00, 0xFF]),
+            Self::Reset => Vec::from_array([0, 0, 0]),
             Self::Speed28 {
                 address,
                 direction,
                 speed,
-            } => {
-                packet.push_address(address);
-                packet.push(Self::encode_speed28_instruction(direction, speed));
-            }
+            } => address.encode_payload([Self::encode_speed28_instruction(direction, speed)]),
+            // Advanced operations instruction 0x3F.
             Self::Speed128 {
                 address,
                 direction,
                 speed,
-            } => {
-                // Advanced operations instruction: 0x3F
-                packet.push_address(address);
-                packet.push(0x3F);
-                packet.push(Self::encode_speed128_data(direction, speed));
-            }
+            } => address.encode_payload([0x3F, Self::encode_speed128_data(direction, speed)]),
             Self::FunctionGroup {
                 address,
                 kind,
                 bits,
-            } => {
-                let data = bits & kind.data_mask();
-                packet.push_address(address);
-                match kind {
-                    FunctionGroupKind::G1 => packet.push(0b1000_0000 | data),
-                    FunctionGroupKind::G2a => packet.push(0b1011_0000 | data),
-                    FunctionGroupKind::G2b => packet.push(0b1010_0000 | data),
-                    FunctionGroupKind::G3 => {
-                        packet.push(0xDE);
-                        packet.push(data);
-                    }
-                    FunctionGroupKind::G4 => {
-                        packet.push(0xDF);
-                        packet.push(data);
-                    }
-                }
-            }
+            } => function_group_frame(address, kind, bits),
             Self::EmergencyStop { address, direction } => {
-                packet.push_address(address);
-                packet.push(Self::encode_emergency_stop_instruction(direction));
+                address.encode_payload([Self::encode_emergency_stop_instruction(direction)])
             }
-            Self::BroadcastStop => {
-                // Broadcast address 0x00 + forward e-stop
-                packet.push(0x00);
-                packet.push(Self::encode_emergency_stop_instruction(Direction::Forward));
-            }
+            Self::BroadcastStop => frame([
+                0,
+                Self::encode_emergency_stop_instruction(Direction::Forward),
+                0,
+            ]),
             Self::BroadcastBinaryStateShort { bin_addr, state } => {
-                packet.push(0x00);
-                packet.push(0xDD);
-                packet.push(Self::bool_mask(state, 0x80) | bin_addr.value());
+                frame([0, 0xDD, Self::bool_mask(state, 0x80) | bin_addr.value(), 0])
             }
             Self::LogonEnable {
                 group,
                 command_station_id,
                 session_id,
             } => {
-                packet.push(254);
-                packet.push(0xFC | group.value());
-                packet.push((command_station_id >> 8) as u8);
-                packet.push((command_station_id & 0xFF) as u8);
-                packet.push(session_id.value());
+                let [high, low] = command_station_id.to_be_bytes();
+                frame([254, 0xFC | group.value(), high, low, session_id.value(), 0])
             }
+            // RCN-218 6.3: ReadBlock of data space zero at the all-ones UID.
             Self::ProbeReadBlock(_) => {
-                packet.push_logon_target(0xD0, 0x0fff, u32::MAX);
-                packet.push(0xfe);
-                packet.push(0);
-                packet.push_crc8();
+                logon_frame([254, 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0, 0, 0])
             }
-            Self::GetDataStart(_) => {
-                packet.push(254);
-                packet.push(0);
-            }
+            Self::GetDataStart(_) => Vec::from_array([254, 0, 254]),
             Self::LogonSelect {
                 manufacturer_id,
                 decoder_id,
                 subcommand,
             } => {
-                packet.push_logon_target(0xD0, manufacturer_id, decoder_id);
-                packet.push(subcommand);
-                packet.push_crc8();
+                let [mh, ml] = manufacturer_id.to_be_bytes();
+                let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
+                logon_frame([
+                    254,
+                    0xD0 | (mh & 0x0F),
+                    ml,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                    subcommand,
+                    0,
+                    0,
+                ])
             }
             Self::LogonAssign {
                 manufacturer_id,
                 decoder_id,
                 address,
             } => {
-                let [address_high, address_low] = crate::logon::encode_address(address);
-                packet.push_logon_target(0xE0, manufacturer_id, decoder_id);
-                packet.push(LOGON_ASSIGN_TEMPORARY | address_high);
-                packet.push(address_low);
-                packet.push_crc8();
+                let [mh, ml] = manufacturer_id.to_be_bytes();
+                let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
+                let [ah, al] = crate::logon::encode_address(address);
+                logon_frame([
+                    254,
+                    0xE0 | (mh & 0x0F),
+                    ml,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                    LOGON_ASSIGN_TEMPORARY | ah,
+                    al,
+                    0,
+                    0,
+                ])
             }
             Self::ServiceModeVerifyByte { cv, value } => {
-                // Service Mode Verify Byte per NMRA S-9.2.2
-                // Packet format: [preamble] 0 0111CCAA 0 AAAAAAAA 0 DDDDDDDD 0 [checksum] 1
-                // Where:
-                //   0111CCAA AAAAAAAA = CV address (Direct Mode, CC=00 for CV 1-256)
-                //   DDDDDDDD = value to verify (0-255)
-                //
-                // For CV 1-256: CC=00 (bits 9-8), AA AAAAAAAA = bits 7-0
-                // Instruction byte: 0b0111_01AA (bits 3-2 = 01 for Verify)
-                let (cv_high, cv_low) = Self::encode_cv_addr(cv.value(), 0b0111_0100);
-                packet.push(cv_high);
-                packet.push(cv_low);
-                packet.push(value);
+                let [high, low, data] = cv_payload(cv.value(), 0b0111_0100, value);
+                frame([high, low, data, 0])
             }
             Self::ServiceModeWriteByte { cv, value } => {
-                // Service Mode Write Byte per NMRA S-9.2.2
-                // Packet format: same as Verify, but instruction byte bits 3-2 = 11 (Write)
-                // Instruction byte: 0b0111_11AA (bits 3-2 = 11 for Write)
-                let (cv_high, cv_low) = Self::encode_cv_addr(cv.value(), 0b0111_1100);
-                packet.push(cv_high);
-                packet.push(cv_low);
-                packet.push(value);
+                let [high, low, data] = cv_payload(cv.value(), 0b0111_1100, value);
+                frame([high, low, data, 0])
             }
             Self::PomWriteByte { address, cv, value } => {
-                let (cv_high, cv_low) = Self::encode_cv_addr(cv.value(), 0b1110_1100);
-                packet.push_address(address);
-                packet.push(cv_high);
-                packet.push(cv_low);
-                packet.push(value);
+                address.encode_payload(cv_payload(cv.value(), 0b1110_1100, value))
             }
             Self::PomReadByte { address, cv } => {
-                let (cv_high, cv_low) = Self::encode_cv_addr(cv.value(), 0b1110_0100);
-                packet.push_address(address);
-                packet.push(cv_high);
-                packet.push(cv_low);
-                packet.push(0x00);
+                address.encode_payload(cv_payload(cv.value(), 0b1110_0100, 0))
             }
         }
-
-        packet.finalize()
     }
 }
 

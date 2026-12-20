@@ -94,6 +94,10 @@ impl Hasher {
 
     /// Hashes the next sector from `bytes`, read by [`Self::step`] or held
     /// by the caller; only the image's own bytes count.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "next_len is at most SECTOR_LEN, a u32"
+    )]
     pub(crate) fn feed(&mut self, bytes: &[u8; SECTOR_SIZE]) {
         if self.digest.is_some() {
             return;

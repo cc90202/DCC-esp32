@@ -139,9 +139,12 @@ pub(super) async fn start_network_stack(
     if let Some(config) = stack.config_v4() {
         let address = config.address.address();
         info!("Network up, IP: {}", defmt::Display2Format(&address));
-        let _ = display_sender.try_send(DisplayEvent::BootProgress(
-            crate::system_status::BootStep::WifiConnected,
-        ));
+        // The display notification must not delay network initialization.
+        display_sender
+            .try_send(DisplayEvent::BootProgress(
+                crate::system_status::BootStep::WifiConnected,
+            ))
+            .ok();
     } else {
         info!("Network up, DHCP configured (no IPv4?)");
     }

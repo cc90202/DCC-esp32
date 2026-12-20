@@ -1443,7 +1443,7 @@ mod tests {
 
     /// One distinct short address per slot, with address 3 in the first.
     fn full_list_addresses() -> [u8; RECENT_SIGHTING_CAPACITY] {
-        core::array::from_fn(|slot| 3 + 4 * slot as u8)
+        core::array::from_fn(|slot| 3 + 4 * u8::try_from(slot).unwrap())
     }
 
     #[test]
@@ -1454,7 +1454,10 @@ mod tests {
         let mut state = TrackerState::new();
         let addresses = full_list_addresses();
         for (offset, address) in addresses.into_iter().enumerate() {
-            state.record_identified(PacketSequence::new(10 + offset as u32), short_addr(address));
+            state.record_identified(
+                PacketSequence::new(10 + u32::try_from(offset).unwrap()),
+                short_addr(address),
+            );
         }
 
         let now = PacketSequence::new(100);

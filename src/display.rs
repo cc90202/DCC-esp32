@@ -97,6 +97,7 @@ const THROBBER_SIZE: Size = Size::new(6, 8);
 /// Each dot is a 2x2 filled rectangle in a 2-column x 3-row grid.
 #[cfg(target_arch = "riscv32")]
 fn draw_throbber<D: DrawTarget<Color = BinaryColor>>(target: &mut D, origin: Point, mask: u8) {
+    // Drawing only updates the buffered screen; a failed dot must not prevent the rest.
     let dot = Size::new(2, 2);
     let style = PrimitiveStyle::with_fill(BinaryColor::On);
 
@@ -113,9 +114,10 @@ fn draw_throbber<D: DrawTarget<Color = BinaryColor>>(target: &mut D, origin: Poi
 
     for (bit, &(dy, dx)) in MAP.iter().enumerate() {
         if mask & (1 << bit) != 0 {
-            let _ = Rectangle::new(Point::new(origin.x + dx, origin.y + dy), dot)
+            Rectangle::new(Point::new(origin.x + dx, origin.y + dy), dot)
                 .into_styled(style)
-                .draw(target);
+                .draw(target)
+                .ok();
         }
     }
 }
@@ -224,7 +226,7 @@ impl DisplayModel {
         use core::fmt::Write;
 
         let mut row = RowText::new();
-        let _ = write!(row, "Locos: {}", self.loco_count);
+        write!(row, "Locos: {}", self.loco_count).ok();
         row
     }
 
@@ -240,16 +242,17 @@ impl DisplayModel {
 
         let addresses = &self.logon.addresses;
         let groups = address_groups(addresses).count();
+        // The layout yields groups sized for one row; a partial row is still displayable.
         let mut row = RowText::new();
-        let _ = row.push_str(LOCOS_LABEL);
+        row.push_str(LOCOS_LABEL).ok();
         match address_groups(addresses).nth(there_and_back(self.turn, groups)) {
             Some(group) => {
                 for address in group {
-                    let _ = write!(row, " {address}");
+                    write!(row, " {address}").ok();
                 }
             }
             None => {
-                let _ = row.push_str(" -");
+                row.push_str(" -").ok();
             }
         }
         row
@@ -262,13 +265,14 @@ impl DisplayModel {
     pub fn notice_row(&self) -> Option<RowText> {
         use core::fmt::Write;
 
+        // Keep any text that fits the fixed-width display even if a notice is too long.
         let mut row = RowText::new();
         if self.logon.probe_blocked {
-            let _ = row.push_str("DCC-A off: RailCom");
+            row.push_str("DCC-A off: RailCom").ok();
             return Some(row);
         }
         if let Some((address, _)) = self.new_loco {
-            let _ = write!(row, "New loco: {address}");
+            write!(row, "New loco: {address}").ok();
             return Some(row);
         }
         let conflicts = self.logon.conflicts.len();
@@ -278,10 +282,10 @@ impl DisplayModel {
         }
         match self.logon.conflicts.get(self.turn as usize % warnings) {
             Some(conflict) => {
-                let _ = write!(row, "Conflict {}->{}", conflict.wanted, conflict.assigned);
+                write!(row, "Conflict {}->{}", conflict.wanted, conflict.assigned).ok();
             }
             None => {
-                let _ = write!(row, "Logon failed: {}", self.logon.failed);
+                write!(row, "Logon failed: {}", self.logon.failed).ok();
             }
         }
         Some(row)
@@ -411,8 +415,9 @@ const _: () = assert!(TITLE.len() <= ROW_COLUMNS, "title wider than the display"
 #[cfg(target_arch = "riscv32")]
 fn format_ip(addr: [u8; 4]) -> heapless::String<15> {
     use core::fmt::Write;
+    // Four u8 octets and three dots fit the 15-byte buffer by construction.
     let mut s = heapless::String::new();
-    let _ = write!(s, "{}.{}.{}.{}", addr[0], addr[1], addr[2], addr[3]);
+    write!(s, "{}.{}.{}.{}", addr[0], addr[1], addr[2], addr[3]).ok();
     s
 }
 
@@ -435,13 +440,18 @@ fn draw_fault_row(
 ) {
     use core::fmt::Write;
 
+    // The string and draw target are fixed-size display buffers.
     line.clear();
-    let _ = write!(line, "Fault: {}", fault_label(cause));
-    let _ = Text::new(line, Point::new(0, 56), style).draw(target);
+    write!(line, "Fault: {}", fault_label(cause)).ok();
+    Text::new(line, Point::new(0, 56), style).draw(target).ok();
 }
 
 /// Advance the throbber by one frame and schedule the next tick.
 #[cfg(target_arch = "riscv32")]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the frame sequence contains fewer than 256 entries"
+)]
 fn advance_throbber(frame: &mut u8, next_tick: &mut Instant) {
     *frame = (*frame + 1) % THROBBER_FRAMES.len() as u8;
     *next_tick += THROBBER_INTERVAL;
@@ -469,49 +479,69 @@ async fn render(
 ) -> Result<(), TransferError> {
     use core::fmt::Write;
 
+    // Accept partial rows and drawing failures in the local buffer.
+    // The fallible I2C transfer is returned to the display task for recovery.
     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    let _ = display.clear(BinaryColor::Off);
+    display.clear(BinaryColor::Off).ok();
 
     if model.boot_step != BootStep::UsbRecovery
         && let (Some(ssid), Some(setup_url)) =
             (&model.provisioning_ssid, model.provisioning_setup_url)
     {
-        let _ = Text::new("DCC WiFi Setup", Point::new(0, 10), style).draw(display);
+        Text::new("DCC WiFi Setup", Point::new(0, 10), style)
+            .draw(display)
+            .ok();
 
         let mut line = RowText::new();
-        let _ = write!(line, "AP: {ssid}");
-        let _ = Text::new(&line, Point::new(0, 26), style).draw(display);
+        write!(line, "AP: {ssid}").ok();
+        Text::new(&line, Point::new(0, 26), style)
+            .draw(display)
+            .ok();
 
-        let _ = Text::new(setup_url, Point::new(0, 36), style).draw(display);
-        let _ = Text::new("Track off", Point::new(0, 46), style).draw(display);
+        Text::new(setup_url, Point::new(0, 36), style)
+            .draw(display)
+            .ok();
+        Text::new("Track off", Point::new(0, 46), style)
+            .draw(display)
+            .ok();
 
         if let Some(cause) = model.fault {
             draw_fault_row(display, &mut line, cause, style);
         } else {
-            let _ = Text::new("Save and restart", Point::new(0, 56), style).draw(display);
+            Text::new("Save and restart", Point::new(0, 56), style)
+                .draw(display)
+                .ok();
         }
 
         return transfer(display.flush()).await;
     }
 
     // Yellow zone (pixels 0-15): title
-    let _ = Text::new(TITLE, Point::new(0, 10), style).draw(display);
+    Text::new(TITLE, Point::new(0, 10), style)
+        .draw(display)
+        .ok();
 
     // Blue zone (pixels 16-63): skip gap, start content at Y=26
     let mut line = RowText::new();
-    let _ = write!(line, "State: {}", led_state_label(model.state));
-    let _ = Text::new(&line, Point::new(0, 26), style).draw(display);
+    write!(line, "State: {}", led_state_label(model.state)).ok();
+    Text::new(&line, Point::new(0, 26), style)
+        .draw(display)
+        .ok();
 
     line.clear();
     if let Some(addr) = model.ip {
         let ip_str = format_ip(addr);
-        let _ = write!(line, "IP: {ip_str}");
+        write!(line, "IP: {ip_str}").ok();
     } else {
-        let _ = write!(line, "IP: ---.---.---.---");
+        write!(line, "IP: ---.---.---.---").ok();
     }
-    let _ = Text::new(&line, Point::new(0, 36), style).draw(display);
+    Text::new(&line, Point::new(0, 36), style)
+        .draw(display)
+        .ok();
 
-    let _ = Text::new(&model.loco_row(), Point::new(0, 46), style).draw(display);
+    Text::new(&model.loco_row(), Point::new(0, 46), style)
+        .draw(display)
+        .ok();
 
     if let Some(cause) = model.fault {
         draw_fault_row(display, &mut line, cause, style);
@@ -523,7 +553,9 @@ async fn render(
         && model.footer().is_empty()
         && let Some(notice) = model.notice_row()
     {
-        let _ = Text::new(&notice, Point::new(0, 56), style).draw(display);
+        Text::new(&notice, Point::new(0, 56), style)
+            .draw(display)
+            .ok();
     }
 
     // Animated throbber next to state label when running.
@@ -531,7 +563,9 @@ async fn render(
         draw_throbber(display, THROBBER_ORIGIN, throbber_mask(throbber_frame));
     }
 
-    let _ = Text::new(model.footer(), Point::new(0, 63), style).draw(display);
+    Text::new(model.footer(), Point::new(0, 63), style)
+        .draw(display)
+        .ok();
 
     transfer(display.flush()).await
 }
@@ -543,9 +577,10 @@ async fn render(
 /// frame buffer that [`render`] sends.
 #[cfg(target_arch = "riscv32")]
 async fn render_throbber(display: &mut Oled, throbber_frame: u8) -> Result<(), TransferError> {
-    let _ = Rectangle::new(THROBBER_ORIGIN, THROBBER_SIZE)
+    Rectangle::new(THROBBER_ORIGIN, THROBBER_SIZE)
         .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
-        .draw(display);
+        .draw(display)
+        .ok();
     draw_throbber(display, THROBBER_ORIGIN, throbber_mask(throbber_frame));
     transfer(display.flush()).await
 }

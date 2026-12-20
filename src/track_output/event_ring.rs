@@ -16,6 +16,15 @@ use super::{
     CUTOUT, CUTOUT_EVENT_NOTIFY, CUTOUT_EVENT_RING_CAPACITY, CUTOUT_EVENT_SLOTS,
     CUTOUT_EVENT_WRITE_COUNT, RAILCOM_PACKET_META_CAPACITY, RAILCOM_PACKET_META_SLOTS,
 };
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the ring capacity fits u32"
+)]
+const CUTOUT_EVENT_RING_CAPACITY_U32: u32 = {
+    assert!(CUTOUT_EVENT_RING_CAPACITY <= u32::MAX as usize);
+    CUTOUT_EVENT_RING_CAPACITY as u32
+};
 use crate::cutout::PacketSequence;
 use crate::cutout_metadata::{
     CutoutRuntimeEvent, PackedRailcomPacketMetadata, RailcomPacketMetadata,
@@ -58,9 +67,9 @@ pub(crate) fn drain_cutout_runtime_events(
 ) {
     let write = CUTOUT_EVENT_WRITE_COUNT.load(Ordering::Acquire);
     let available = write.wrapping_sub(*next_read);
-    if available > CUTOUT_EVENT_RING_CAPACITY as u32 {
-        let dropped = available - CUTOUT_EVENT_RING_CAPACITY as u32;
-        *next_read = write.wrapping_sub(CUTOUT_EVENT_RING_CAPACITY as u32);
+    if available > CUTOUT_EVENT_RING_CAPACITY_U32 {
+        let dropped = available - CUTOUT_EVENT_RING_CAPACITY_U32;
+        *next_read = write.wrapping_sub(CUTOUT_EVENT_RING_CAPACITY_U32);
         CUTOUT
             .cutout_event_dropped_count
             .fetch_add(dropped, Ordering::Relaxed);
@@ -68,7 +77,7 @@ pub(crate) fn drain_cutout_runtime_events(
 
     let mut remaining = write
         .wrapping_sub(*next_read)
-        .min(CUTOUT_EVENT_RING_CAPACITY as u32);
+        .min(CUTOUT_EVENT_RING_CAPACITY_U32);
     while remaining > 0 && out.len() < CUTOUT_EVENT_RING_CAPACITY {
         let slot = *next_read as usize % CUTOUT_EVENT_RING_CAPACITY;
         // A later position means the interrupt lapped this reader after it
@@ -85,7 +94,13 @@ pub(crate) fn drain_cutout_runtime_events(
             continue;
         };
         let metadata = PackedRailcomPacketMetadata::from_raw(metadata_raw);
-        let _ = out.push(metadata.runtime_event(PacketSequence::new(sequence), pom_request_id));
+        // The loop condition guarantees there is room; retain the cursor if this invariant changes.
+        if out
+            .push(metadata.runtime_event(PacketSequence::new(sequence), pom_request_id))
+            .is_err()
+        {
+            break;
+        }
         *next_read = next_read.wrapping_add(1);
         remaining -= 1;
     }

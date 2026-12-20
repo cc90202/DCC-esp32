@@ -153,7 +153,10 @@ fn apply_status_event(
     let new_state = model.led_state();
     if new_state != *prev_state {
         *prev_state = new_state;
-        let _ = display_sender.try_send(DisplayEvent::SystemState(new_state));
+        // The display is best effort; never block the LED status task.
+        display_sender
+            .try_send(DisplayEvent::SystemState(new_state))
+            .ok();
     }
 }
 

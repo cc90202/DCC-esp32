@@ -337,7 +337,7 @@ impl LogonTable {
             let address = address.value();
             if let Err(place) = status.addresses.binary_search(&address) {
                 // Sized for every entry and every slot, so never full.
-                let _ = status.addresses.insert(place, address);
+                let _inserted = status.addresses.insert(place, address);
             }
         }
         let mut status = LogonStatus::default();
@@ -354,10 +354,13 @@ impl LogonTable {
                 && wanted != assigned
             {
                 // More conflicts than fit are told as the first ones clear.
-                let _ = status.conflicts.push(AddressConflict {
-                    wanted: wanted.value(),
-                    assigned: assigned.value(),
-                });
+                status
+                    .conflicts
+                    .push(AddressConflict {
+                        wanted: wanted.value(),
+                        assigned: assigned.value(),
+                    })
+                    .ok();
             }
         }
         for address in driven {
@@ -1059,7 +1062,7 @@ mod tests {
     #[test]
     fn a_full_table_reuses_a_silent_decoder_and_reports_when_none_is_left() {
         let mut table = LogonTable::new(STATION, 0);
-        for decoder_id in 0..LOGON_TABLE_CAPACITY as u32 {
+        for decoder_id in 0..u32::try_from(LOGON_TABLE_CAPACITY).unwrap() {
             table.on_answer(
                 LogonAnswer::Announced(uid(decoder_id)),
                 START,
@@ -1326,7 +1329,7 @@ mod tests {
     #[test]
     fn a_full_table_gives_the_place_of_a_decoder_gone_from_the_track() {
         let mut table = LogonTable::new(STATION, 0);
-        for decoder_id in 0..LOGON_TABLE_CAPACITY as u32 {
+        for decoder_id in 0..u32::try_from(LOGON_TABLE_CAPACITY).unwrap() {
             table.on_answer(
                 LogonAnswer::Announced(uid(decoder_id)),
                 START,

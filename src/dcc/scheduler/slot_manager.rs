@@ -34,6 +34,10 @@ pub(super) const MAX_FUNCTION_REFRESH_MS: u64 = 400;
 pub(super) const DIRTY_FUNCTION_RETRY_COUNT: u8 = 6;
 
 /// Number of function groups, one per entry of `GROUP_LAYOUTS`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the function-group table has five entries"
+)]
 const GROUP_COUNT: u8 = GROUP_LAYOUTS.len() as u8;
 
 // Each group keeps a 3-bit retry counter packed into `dirty_function_retries`.
@@ -643,5 +647,5 @@ pub(super) fn scheduler_tick_ms_for_slot_count(slot_count: usize) -> u64 {
 pub(super) fn allowed_slot_visits_without_function(slot_count: usize) -> u8 {
     let slot_period_ms = scheduler_tick_ms_for_slot_count(slot_count) * slot_count.max(1) as u64;
     let visits = (MAX_FUNCTION_REFRESH_MS / slot_period_ms).max(1);
-    visits.min(u64::from(u8::MAX)) as u8
+    u8::try_from(visits).unwrap_or(u8::MAX)
 }

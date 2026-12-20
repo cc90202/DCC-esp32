@@ -48,25 +48,32 @@ async fn handle_connection<S>(socket: &mut TcpSocket<'_>, store: &mut S) -> bool
 where
     S: WifiCredentialsStore,
 {
+    // Error and informational responses are best effort; a failed socket is
+    // discarded by the accept loop. A successful save still requires its reply.
     let request = match read_request(socket).await {
         RequestOutcome::Request(request) => request,
         RequestOutcome::Invalid(ParseError::InvalidCredentials) => {
-            let _ = send_response(
+            send_response(
                 socket,
                 Status::Ok,
                 "text/html; charset=utf-8",
                 INVALID_FORM_PAGE,
             )
-            .await;
+            .await
+            .ok();
             return false;
         }
         RequestOutcome::Invalid(error) => {
             let status = Status::from_parse_error(error);
-            let _ = send_response(socket, status, "text/plain", status.reason()).await;
+            send_response(socket, status, "text/plain", status.reason())
+                .await
+                .ok();
             return false;
         }
         RequestOutcome::Timeout => {
-            let _ = send_response(socket, Status::RequestTimeout, "text/plain", "Timeout").await;
+            send_response(socket, Status::RequestTimeout, "text/plain", "Timeout")
+                .await
+                .ok();
             return false;
         }
         RequestOutcome::Disconnected => return true,
@@ -74,7 +81,9 @@ where
 
     match request {
         ParsedRequest::GetRoot => {
-            let _ = send_response(socket, Status::Ok, "text/html; charset=utf-8", SETUP_PAGE).await;
+            send_response(socket, Status::Ok, "text/html; charset=utf-8", SETUP_PAGE)
+                .await
+                .ok();
         }
         ParsedRequest::SaveCredentials(credentials) => {
             if store.save(&credentials).is_ok() {
@@ -94,13 +103,14 @@ where
                 }
             } else {
                 warn!("WiFi credential save failed");
-                let _ = send_response(
+                send_response(
                     socket,
                     Status::InternalServerError,
                     "text/html; charset=utf-8",
                     SAVE_ERROR_PAGE,
                 )
-                .await;
+                .await
+                .ok();
             }
         }
     }
@@ -219,14 +229,15 @@ async fn send_response(
     body: &str,
 ) -> Result<(), embassy_net::tcp::Error> {
     let mut header = heapless::String::<192>::new();
-    let _ = core::write!(
+    core::write!(
         &mut header,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status.code(),
         status.reason(),
         content_type,
         body.len()
-    );
+    )
+    .map_err(|_| embassy_net::tcp::Error::ConnectionReset)?;
 
     write_all(socket, header.as_bytes()).await?;
     write_all(socket, body.as_bytes()).await?;

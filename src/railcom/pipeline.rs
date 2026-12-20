@@ -110,6 +110,10 @@ pub struct RailcomRxWindow {
 }
 
 impl RailcomRxWindow {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "window length is validated against MAX_RAILCOM_WINDOW_BYTES before storing raw_len"
+    )]
     pub fn try_new(
         packet_sequence: impl Into<PacketSequence>,
         channel: RailcomChannel,

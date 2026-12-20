@@ -245,7 +245,7 @@ impl<'a> Writer<'a> {
             self.hash.update(&bytes[..n]);
             self.build.feed(&bytes[..n]);
             self.layout.feed(&bytes[..n]);
-            self.received += n as u32;
+            self.received += u32::try_from(n).map_err(|_| TransferError::Length)?;
             self.filled += n;
             bytes = &bytes[n..];
             if self.filled == SECTOR_SIZE {
@@ -301,7 +301,8 @@ impl<'a> Writer<'a> {
             return Err(ImageError::BadBuild.into());
         }
         if self.filled != 0 {
-            self.write_sector(flash, SlotOffset(self.received - self.filled as u32))?;
+            let filled = u32::try_from(self.filled).map_err(|_| TransferError::Length)?;
+            self.write_sector(flash, SlotOffset(self.received - filled))?;
         }
         self.step = Step::Sealed;
         Ok(())

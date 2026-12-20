@@ -97,12 +97,14 @@ pub async fn server_task(stack: Stack<'static>, task: Task) -> ! {
             continue;
         }
         socket.close();
-        let _ = live(
+        // Closing is best effort; abort below also releases a timed-out socket.
+        live(
             stack,
             task,
             with_timeout(CLOSE_FLUSH_TIMEOUT, socket.flush()),
         )
-        .await;
+        .await
+        .ok();
         socket.abort();
     }
 }

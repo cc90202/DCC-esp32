@@ -25,6 +25,10 @@ pub struct Beat(NonZeroU32);
 impl Beat {
     /// The beat at `millis` since boot, wrapped to 32 bits.
     #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the beat intentionally wraps at 32 bits for atomic timestamp arithmetic"
+    )]
     pub fn at(millis: u64) -> Self {
         // Zero is how a stored beat says "never": move it to 1 ms.
         Self(NonZeroU32::new(millis as u32).unwrap_or(NonZeroU32::MIN))

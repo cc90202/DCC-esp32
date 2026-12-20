@@ -20,13 +20,8 @@ fn addr_long(n: u16) -> DccAddress {
 
 // Helper: build a minimal valid 4-byte frame with just header
 fn frame_header_only(header: u16) -> [u8; 4] {
-    let len = 4u16;
-    [
-        len as u8,
-        (len >> 8) as u8,
-        header as u8,
-        (header >> 8) as u8,
-    ]
+    let [low, high] = header.to_le_bytes();
+    [4, 0, low, high]
 }
 
 // Helper: compute xbus checksum over a slice
@@ -37,22 +32,18 @@ fn cs(data: &[u8]) -> u8 {
 // Helper: build an XBus frame
 fn xbus_frame(xheader: u8, extra: &[u8]) -> heapless::Vec<u8, 64> {
     let mut payload: heapless::Vec<u8, 64> = heapless::Vec::new();
-    let _ = payload.push(xheader);
+    payload.push(xheader).unwrap();
     for &b in extra {
-        let _ = payload.push(b);
+        payload.push(b).unwrap();
     }
     let checksum = cs(&payload);
-    let _ = payload.push(checksum);
+    payload.push(checksum).unwrap();
 
-    let data_len = (4 + payload.len()) as u16;
+    let data_len = u16::try_from(4 + payload.len()).unwrap();
     let mut frame: heapless::Vec<u8, 64> = heapless::Vec::new();
-    let _ = frame.push(data_len as u8);
-    let _ = frame.push((data_len >> 8) as u8);
-    let _ = frame.push(HEADER_XBUS as u8);
-    let _ = frame.push((HEADER_XBUS >> 8) as u8);
-    for b in &payload {
-        let _ = frame.push(*b);
-    }
+    frame.extend_from_slice(&data_len.to_le_bytes()).unwrap();
+    frame.extend_from_slice(&HEADER_XBUS.to_le_bytes()).unwrap();
+    frame.extend_from_slice(&payload).unwrap();
     frame
 }
 
@@ -757,10 +748,31 @@ fn test_invalid_frame_too_short() {
 #[test]
 fn every_command_cut_short_is_rejected_before_its_fields_are_read() {
     let raw_frames: [&[u8]; 4] = [
-        &[0x05, 0x00, HEADER_GET_LOCOMODE as u8, 0x00, 0x00],
-        &[0x06, 0x00, HEADER_SET_LOCOMODE as u8, 0x00, 0xC3, 0xE8],
-        &[0x06, 0x00, HEADER_RAILCOM_GETDATA as u8, 0x00, 0x01, 0x03],
-        &[0x06, 0x00, HEADER_LOCONET_DETECTOR as u8, 0x00, 0x80, 0x00],
+        &[0x05, 0x00, HEADER_GET_LOCOMODE.to_le_bytes()[0], 0x00, 0x00],
+        &[
+            0x06,
+            0x00,
+            HEADER_SET_LOCOMODE.to_le_bytes()[0],
+            0x00,
+            0xC3,
+            0xE8,
+        ],
+        &[
+            0x06,
+            0x00,
+            HEADER_RAILCOM_GETDATA.to_le_bytes()[0],
+            0x00,
+            0x01,
+            0x03,
+        ],
+        &[
+            0x06,
+            0x00,
+            HEADER_LOCONET_DETECTOR.to_le_bytes()[0],
+            0x00,
+            0x80,
+            0x00,
+        ],
     ];
     for frame in raw_frames {
         assert_eq!(
@@ -815,7 +827,7 @@ fn test_fuzz_random_bytes() {
         &[0x04, 0x00, 0x00, 0x00],
     ];
     for &buf in cases {
-        let _ = parse_frame(buf); // must not panic
+        let _parsed = parse_frame(buf); // Both accepted and rejected frames must avoid panicking.
     }
 }
 

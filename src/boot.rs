@@ -297,6 +297,19 @@ async fn start_dcc_core(
         info!("boot: RailCom diagnostics task spawned");
     }
 
+    spawn_pom_runtime(spawner, scheduler_commands)?;
+
+    Ok(DccCore {
+        sender,
+        scheduler_commands,
+        track_output,
+    })
+}
+
+fn spawn_pom_runtime(
+    spawner: &Spawner,
+    scheduler_commands: &'static SchedulerCommandChannel,
+) -> Result<(), BootError> {
     spawn_critical(
         *spawner,
         pom_actor_task(
@@ -315,11 +328,7 @@ async fn start_dcc_core(
     )?;
     info!("boot: POM actor and cutout monitor tasks spawned");
 
-    Ok(DccCore {
-        sender,
-        scheduler_commands,
-        track_output,
-    })
+    Ok(())
 }
 
 fn spawn_railcom_runtime(

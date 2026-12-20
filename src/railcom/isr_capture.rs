@@ -28,6 +28,14 @@ use crate::railcom::uart_reader::{RailcomRxOutput, RailcomRxOutputSender, Railco
 use crate::railcom::{PacketSequence, RailcomChannel};
 
 const CAPTURE_RING_CAPACITY: usize = 64;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const CAPTURE_RING_CAPACITY_U32: u32 = {
+    assert!(CAPTURE_RING_CAPACITY <= u32::MAX as usize);
+    CAPTURE_RING_CAPACITY as u32
+};
 
 static CAPTURE_WRITE_COUNT: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_READY: AtomicBool = AtomicBool::new(false);
@@ -164,7 +172,12 @@ pub(crate) fn close_window_from_isr(packet_sequence: PacketSequence, channel: Ra
     CAPTURE_POSITIONS[slot].store(write_count, Ordering::Relaxed);
     CAPTURE_SEQUENCES[slot].store(packet_sequence.value(), Ordering::Relaxed);
     CAPTURE_CHANNELS[slot].store(u8::from(channel), Ordering::Relaxed);
-    CAPTURE_LENS[slot].store(fifo_len.min(u8::MAX as usize) as u8, Ordering::Relaxed);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "FIFO length is saturated to u8::MAX before publication"
+    )]
+    let bounded_len = fifo_len.min(u8::MAX as usize) as u8;
+    CAPTURE_LENS[slot].store(bounded_len, Ordering::Relaxed);
     for cell in &CAPTURE_BYTES[slot][..fifo_len.min(MAX_RAILCOM_WINDOW_BYTES)] {
         let Some(byte) = uart1_read_byte() else {
             break;
@@ -174,7 +187,8 @@ pub(crate) fn close_window_from_isr(packet_sequence: PacketSequence, channel: Ra
     CAPTURE_GENERATIONS[slot].store(updating_generation.wrapping_add(1), Ordering::SeqCst);
 
     CAPTURE_WRITE_COUNT.store(write_count.wrapping_add(1), Ordering::Release);
-    let _ = CAPTURE_NOTIFY.sender().try_send(0);
+    // A full single-token channel already has a pending wakeup; the ring holds the data.
+    CAPTURE_NOTIFY.sender().try_send(0).ok();
 }
 
 // See `track_output::drain_cutout_runtime_events` for the sibling ring-drain.
@@ -183,15 +197,15 @@ pub(crate) fn close_window_from_isr(packet_sequence: PacketSequence, channel: Ra
 fn take_captured_window(next_read: &mut u32) -> Option<CapturedWindow> {
     let write = CAPTURE_WRITE_COUNT.load(Ordering::Acquire);
     let available = write.wrapping_sub(*next_read);
-    if available > CAPTURE_RING_CAPACITY as u32 {
-        let dropped = available - CAPTURE_RING_CAPACITY as u32;
+    if available > CAPTURE_RING_CAPACITY_U32 {
+        let dropped = available - CAPTURE_RING_CAPACITY_U32;
         record_rx_overflows(dropped);
-        *next_read = write.wrapping_sub(CAPTURE_RING_CAPACITY as u32);
+        *next_read = write.wrapping_sub(CAPTURE_RING_CAPACITY_U32);
     }
 
     let mut remaining = write
         .wrapping_sub(*next_read)
-        .min(CAPTURE_RING_CAPACITY as u32);
+        .min(CAPTURE_RING_CAPACITY_U32);
     while remaining > 0 {
         let slot = *next_read as usize % CAPTURE_RING_CAPACITY;
         let generation_before = CAPTURE_GENERATIONS[slot].load(Ordering::SeqCst);

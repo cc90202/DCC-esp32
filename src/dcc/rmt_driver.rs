@@ -49,7 +49,8 @@ use dcc_protocol::timing::{MAX_DATA_PULSES, PREAMBLE_DURATION_US};
 // Channel 0 uses three contiguous blocks for DCC.
 const RMT_RAM_START: usize = 0x6000_6400;
 const RMT_CHANNEL_RAM_SIZE: usize = 48;
-const RMT_CHANNEL_INDEX: usize = 0;
+const RMT_CHANNEL: u8 = 0;
+const RMT_CHANNEL_INDEX: usize = RMT_CHANNEL as usize;
 const RMT_CHANNEL_MEM_BLOCKS: usize = 3;
 const RMT_CHANNEL_TOTAL_RAM_SIZE: usize = RMT_CHANNEL_RAM_SIZE * RMT_CHANNEL_MEM_BLOCKS;
 // The padding covers the whole cutout window (reference edge to
@@ -61,6 +62,10 @@ const CUTOUT_PADDING_US: u32 = CUTOUT_CONTROL_END_US;
 const PACKET_SLOT_COUNT: usize = 2;
 const PACKET_SLOT_A: u8 = 0;
 const PACKET_SLOT_B: u8 = 1;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the packet slot count is two"
+)]
 const NO_PACKET_SLOT: u8 = PACKET_SLOT_COUNT as u8;
 const _: () = assert!(
     PREAMBLE_RMT_OFFSET < RMT_CHANNEL_TOTAL_RAM_SIZE,
@@ -292,7 +297,12 @@ pub(crate) fn submit_packet(
     // Release store below. Normal tasks cannot run while the ISR is reading.
     unsafe {
         let packet = &mut *PACKET_SLOTS[write_slot as usize].0.get();
-        packet.len = len as u8;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "len is clamped to MAX_DATA_PULSES, which is less than 256"
+        )]
+        let bounded_len = len as u8;
+        packet.len = bounded_len;
         packet.data[..len].copy_from_slice(data);
         packet.meta = PacketMeta {
             cutout,
@@ -345,7 +355,12 @@ fn build_idle_data(idle_rmt: &[PulseCode]) -> Result<SharedPacket, InitError> {
     }
 
     let mut packet = SharedPacket::empty();
-    packet.len = tail.len() as u8;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the idle tail was validated against MAX_DATA_PULSES, which is less than 256"
+    )]
+    let bounded_len = tail.len() as u8;
+    packet.len = bounded_len;
     packet.data[..tail.len()].copy_from_slice(tail);
     packet.dcc_duration_us = packet_duration_us(tail);
     Ok(packet)
@@ -357,7 +372,7 @@ fn rmt_interrupt() {
     let regs = RMT::regs();
     let st = regs.int_st().read();
 
-    if !st.ch_tx_loop(RMT_CHANNEL_INDEX as u8).bit() {
+    if !st.ch_tx_loop(RMT_CHANNEL).bit() {
         return;
     }
 
@@ -444,6 +459,10 @@ fn packet_len(packet: &SharedPacket) -> usize {
 }
 
 #[inline(always)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "microsecond timestamps intentionally wrap modulo 2^32; all elapsed times use wrapping arithmetic"
+)]
 fn now_us() -> u32 {
     Instant::now().duration_since_epoch().as_micros() as u32
 }
@@ -452,14 +471,14 @@ fn now_us() -> u32 {
 fn clear_tx_loop_interrupt() {
     let regs = RMT::regs();
     regs.int_clr()
-        .write(|w| w.ch_tx_loop(RMT_CHANNEL_INDEX as u8).set_bit());
+        .write(|w| w.ch_tx_loop(RMT_CHANNEL).set_bit());
 }
 
 #[inline(always)]
 fn enable_tx_loop_interrupt() {
     let regs = RMT::regs();
     regs.int_ena()
-        .modify(|_, w| w.ch_tx_loop(RMT_CHANNEL_INDEX as u8).set_bit());
+        .modify(|_, w| w.ch_tx_loop(RMT_CHANNEL).set_bit());
 }
 
 #[inline(always)]
@@ -471,6 +490,10 @@ fn reset_tx_loop_counter() {
 
 /// Write only the data entries + end_marker to RMT RAM at the data offset.
 #[ram]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "cutout padding and preamble stub durations are bounded at compile time for the RMT pulse length"
+)]
 fn write_data_to_rmt_ram(data: &[PulseCode], cutout_allowed: bool) {
     debug_assert!(
         data.len() <= MAX_DATA_PULSES,

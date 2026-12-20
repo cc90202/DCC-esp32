@@ -16,6 +16,14 @@ const VALID_FLAGS_MASK: u8 = FLAG_FORCE_PROVISIONING;
 const SSID_MAX_LEN: usize = 32;
 const PASSWORD_MAX_LEN: usize = 64;
 const SECTOR_SIZE: usize = 4096;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const SECTOR_SIZE_U32: u32 = {
+    assert!(SECTOR_SIZE <= u32::MAX as usize);
+    SECTOR_SIZE as u32
+};
 /// Bytes from the start of the region that the two slots occupy.
 pub const STORE_SPAN: usize = 2 * SECTOR_SIZE;
 const _: () = assert!(slot_offset(ConfigSlot::B) as usize + SECTOR_SIZE == STORE_SPAN);
@@ -325,7 +333,7 @@ where
     fn erase_slot(&mut self, slot: ConfigSlot) -> Result<(), StoreError<F::Error>> {
         let from = slot_offset(slot);
         self.flash
-            .erase(from, from + SECTOR_SIZE as u32)
+            .erase(from, from + SECTOR_SIZE_U32)
             .map_err(StoreError::FlashErase)
     }
 }
@@ -333,7 +341,7 @@ where
 const fn slot_offset(slot: ConfigSlot) -> u32 {
     match slot {
         ConfigSlot::A => 0,
-        ConfigSlot::B => SECTOR_SIZE as u32,
+        ConfigSlot::B => SECTOR_SIZE_U32,
     }
 }
 
@@ -390,6 +398,10 @@ fn is_empty_record(record: &[u8; RECORD_LEN]) -> bool {
     record.iter().all(|byte| *byte == 0xff)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "WifiCredentials validates SSID and password lengths against their small fixed capacities"
+)]
 fn encode_record(
     credentials: &WifiCredentials,
     generation: u32,
@@ -514,7 +526,7 @@ mod tests {
         fn sector_index(offset: u32) -> Result<usize, MockFlashError> {
             match offset {
                 0 => Ok(0),
-                x if x == SECTOR_SIZE as u32 => Ok(1),
+                x if x == SECTOR_SIZE_U32 => Ok(1),
                 _ => Err(MockFlashError::Bounds),
             }
         }
@@ -558,7 +570,7 @@ mod tests {
                 Some(remaining) => self.erases_before_failure = Some(remaining - 1),
                 None => {}
             }
-            if to != from + SECTOR_SIZE as u32 {
+            if to != from + SECTOR_SIZE_U32 {
                 return Err(MockFlashError::Bounds);
             }
             let sector = Self::sector_index(from)?;

@@ -62,14 +62,14 @@ where
         // next boot. Failing the boot instead would restart into the same
         // failure, again and again.
         SetupFlag::Consume if persistent_override => {
-            let _ = store.clear_force_on_next_boot();
+            store.clear_force_on_next_boot().ok();
         }
         // A trial boot leaves its trial and restarts before setup opens, so a
         // button press is kept in flash for the boot that follows. A failed
         // save only loses the setup request: failing the boot would restart
         // a trial image, and the bootloader would roll it back for good.
         SetupFlag::Trial if button_override && !persistent_override => {
-            let _ = store.set_force_on_next_boot();
+            store.set_force_on_next_boot().ok();
         }
         SetupFlag::Consume | SetupFlag::Keep | SetupFlag::Trial => {}
     }

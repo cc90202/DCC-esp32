@@ -100,6 +100,10 @@ const RESERVED_1_CODE: u8 = 0b1100_0011;
 /// The other code of weight four no standard has given a meaning yet.
 const RESERVED_2_CODE: u8 = 0b1000_0111;
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the code table contains exactly 64 six-bit symbols"
+)]
 const fn build_reverse_4_of_8() -> [u8; 256] {
     let mut table = [SYMBOL_INVALID; 256];
     let mut index = 0;
@@ -560,6 +564,10 @@ pub fn parse_logon_answer(
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "eight six-bit symbols form a 48-bit word, so the identifier is four bits"
+    )]
     let id = (useful_bits >> 44) as u8;
     match command {
         LogonCommand::None => Err(ParseError::UnexpectedLogonAnswer(id)),
@@ -740,6 +748,10 @@ fn resolve_symbol_count(
 ///
 /// The channel separates the two datagrams that share identifier 3: `app:ext`
 /// in channel 2, `app:info1` in channel 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "parse_symbol_datagram masks the payload to payload_bits; match arms narrow only 8-bit and 14-bit fields"
+)]
 fn parse_datagram(
     id: u8,
     payload: u64,

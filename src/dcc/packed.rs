@@ -220,7 +220,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "field outside the flag bits")]
     fn test_packed_address_flags_field_past_the_top_bit_is_a_bug() {
-        let _ = PackedAddressFlags::new(None).with_field(15, 2, 1);
+        let _invalid = PackedAddressFlags::new(None).with_field(15, 2, 1);
     }
 
     // The check is a `debug_assert!`: release test builds do not panic.

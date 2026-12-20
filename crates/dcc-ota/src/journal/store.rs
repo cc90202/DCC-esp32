@@ -15,6 +15,22 @@ use crate::{
 };
 
 const SECTORS: usize = 2;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const RECORD_SIZE_U32: u32 = {
+    assert!(RECORD_SIZE <= u32::MAX as usize);
+    RECORD_SIZE as u32
+};
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "compile-time assertion proves the fixed offset or capacity fits"
+)]
+const BODY_LEN_U32: u32 = {
+    assert!(BODY_LEN <= u32::MAX as usize);
+    BODY_LEN as u32
+};
 
 /// Returns the newest committed record and its sector.
 fn scan<F: NorFlash>(flash: &mut F) -> Result<Option<(usize, Record)>, StateError> {
@@ -51,10 +67,10 @@ fn scan<F: NorFlash>(flash: &mut F) -> Result<Option<(usize, Record)>, StateErro
 fn never_committed<F: NorFlash>(flash: &mut F) -> Result<bool, FlashError> {
     let first = sector(JOURNAL_OFFSET, 0);
     let mut commit = [0; RECORD_SIZE - BODY_LEN];
-    storage::read(flash, first + BODY_LEN as u32, &mut commit)?;
+    storage::read(flash, first + BODY_LEN_U32, &mut commit)?;
     Ok(commit != [0; RECORD_SIZE - BODY_LEN]
         && erased(flash, sector(JOURNAL_OFFSET, 1), SECTOR_SIZE)?
-        && erased(flash, first + RECORD_SIZE as u32, SECTOR_SIZE - RECORD_SIZE)?)
+        && erased(flash, first + RECORD_SIZE_U32, SECTOR_SIZE - RECORD_SIZE)?)
 }
 
 /// Whether `len` bytes at `offset` are erased.
@@ -96,8 +112,8 @@ pub(crate) fn save<F: NorFlash>(flash: &mut F, mut record: Record) -> Result<Rec
     erase_sector(flash, base)?;
     storage::write(flash, base, &bytes[..BODY_LEN])?;
     verify(flash, base, &bytes[..BODY_LEN])?;
-    verify_erased(flash, base + BODY_LEN as u32, RECORD_SIZE - BODY_LEN)?;
-    let committed = storage::write(flash, base + BODY_LEN as u32, &bytes[BODY_LEN..])
+    verify_erased(flash, base + BODY_LEN_U32, RECORD_SIZE - BODY_LEN)?;
+    let committed = storage::write(flash, base + BODY_LEN_U32, &bytes[BODY_LEN..])
         .and_then(|()| verify(flash, base, &bytes));
     let Err(error) = committed else {
         return Ok(record);

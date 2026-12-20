@@ -43,7 +43,7 @@ pub fn fixture(version: &str, len: usize, appended_hash: bool) -> Vec<u8> {
     image[MAX_REVISION_AT..MAX_REVISION_AT + 2]
         .copy_from_slice(&ESPFLASH_MAX_REVISION.to_le_bytes());
     image[HASH_FLAG_AT] = u8::from(appended_hash);
-    let segment = (body - 48) as u32 & !15;
+    let segment = u32::try_from(body - 48).expect("fixture segment length must fit u32") & !15;
     image[FIRST_SEGMENT_LEN_AT..FIRST_SEGMENT_LEN_AT + 4].copy_from_slice(&segment.to_le_bytes());
     image[APP_DESC_AT..APP_DESC_AT + 4].copy_from_slice(&APP_DESC_MAGIC.to_le_bytes());
     image[VERSION_FIELD.start..VERSION_FIELD.start + version.len()]
@@ -51,7 +51,7 @@ pub fn fixture(version: &str, len: usize, appended_hash: bool) -> Vec<u8> {
     image[PROJECT_FIELD.start..PROJECT_FIELD.start + PROJECT.len()].copy_from_slice(PROJECT);
     let end = APP_DESC_AT + segment as usize;
     for (i, byte) in image[PREFIX_LEN..end].iter_mut().enumerate() {
-        *byte = (i % 251) as u8;
+        *byte = u8::try_from(i % 251).expect("modulo 251 fits u8");
     }
     assert_eq!(
         (end + 16) & !15,

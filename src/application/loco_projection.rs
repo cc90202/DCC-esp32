@@ -124,7 +124,10 @@ mod tests {
     fn rejected_results_leave_projection_bit_identical() {
         let mut slots = [None; 12];
         for (index, slot) in slots.iter_mut().enumerate() {
-            *slot = Some(LocoState::from(snapshot(index as u8 + 1, 5)));
+            *slot = Some(LocoState::from(snapshot(
+                u8::try_from(index).unwrap() + 1,
+                5,
+            )));
         }
         let before = slots;
 
@@ -143,7 +146,10 @@ mod tests {
     fn confirmed_replacement_overwrites_only_removed_address() {
         let mut slots = [None; 12];
         for (index, slot) in slots.iter_mut().enumerate() {
-            *slot = Some(LocoState::from(snapshot(index as u8 + 1, 0)));
+            *slot = Some(LocoState::from(snapshot(
+                u8::try_from(index).unwrap() + 1,
+                0,
+            )));
         }
 
         let inserted = snapshot(13, 7);
@@ -204,7 +210,10 @@ mod tests {
     fn full_projection_without_confirmed_removed_address_is_not_guessed() {
         let mut slots = [None; 12];
         for (index, slot) in slots.iter_mut().enumerate() {
-            *slot = Some(LocoState::from(snapshot(index as u8 + 1, 0)));
+            *slot = Some(LocoState::from(snapshot(
+                u8::try_from(index).unwrap() + 1,
+                0,
+            )));
         }
         let before = slots;
 

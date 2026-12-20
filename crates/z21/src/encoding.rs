@@ -23,7 +23,7 @@ fn output_with_capacity<const LEN: usize>(out: &mut [u8]) -> Option<&mut [u8]> {
 pub fn encode_loco_info(state: &LocoInfo, out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 14;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_LOCO_INFO;
 
     // DB0, DB1: address
@@ -71,7 +71,7 @@ pub fn encode_loco_info(state: &LocoInfo, out: &mut [u8]) -> Option<usize> {
 pub fn encode_bc_track_power(on: bool, out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_TRACK_POWER;
     if on {
         out[5] = RESP_DB0_POWER_ON;
@@ -89,7 +89,7 @@ pub fn encode_bc_track_power(on: bool, out: &mut [u8]) -> Option<usize> {
 pub fn encode_bc_track_short_circuit(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_TRACK_POWER;
     out[5] = RESP_DB0_SHORT_CIRCUIT;
     write_xbus_checksum(out, 4, 2);
@@ -102,7 +102,7 @@ pub fn encode_bc_track_short_circuit(out: &mut [u8]) -> Option<usize> {
 pub fn encode_bc_stopped(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_BC_STOPPED;
     out[5] = 0x00;
     write_xbus_checksum(out, 4, 2);
@@ -115,7 +115,7 @@ pub fn encode_bc_stopped(out: &mut [u8]) -> Option<usize> {
 pub fn encode_unknown_command(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_TRACK_POWER;
     out[5] = RESP_DB0_UNKNOWN_COMMAND;
     write_xbus_checksum(out, 4, 2);
@@ -130,7 +130,7 @@ pub fn encode_cv_result(cv: PomCv, value: u8, out: &mut [u8]) -> Option<usize> {
     let wire_cv = cv_to_wire(cv);
     let out = output_with_capacity::<LEN>(out)?;
 
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_CV_RESULT;
     out[5] = RESP_DB0_CV_RESULT;
     out[6] = ((wire_cv >> 8) & 0x03) as u8;
@@ -147,7 +147,7 @@ pub fn encode_cv_nack(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
 
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_TRACK_POWER;
     out[5] = RESP_DB0_CV_NACK;
     write_xbus_checksum(out, 4, 2);
@@ -165,7 +165,7 @@ pub fn encode_turnout_info(address: u16, out: &mut [u8]) -> Option<usize> {
     // [DataLen:2][Header=0x0040:2][0x43][AddrH][AddrL][DB2=0x00][XCS]
     const LEN: usize = 9;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = XHEADER_TURNOUT_INFO;
     out[5] = (address >> 8) as u8;
     out[6] = (address & 0xFF) as u8;
@@ -180,7 +180,7 @@ pub fn encode_turnout_info(address: u16, out: &mut [u8]) -> Option<usize> {
 pub fn encode_serial_number(serial: u32, out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 8;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, RESP_GET_SERIAL_NUMBER);
+    write_frame_header(out, u16::try_from(LEN).ok()?, RESP_GET_SERIAL_NUMBER);
     write_u32_le(out, 4, serial);
     Some(LEN)
 }
@@ -195,7 +195,7 @@ pub fn encode_xbus_version(out: &mut [u8]) -> Option<usize> {
     // [DataLen:2][Header=0x0040:2][0x63][0x21][0x30][0x12][XCS]
     const LEN: usize = 9;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_VERSION;
     out[5] = DB0_GET_XBUS_VERSION; // DB0 echo
     out[6] = XBUS_VERSION;
@@ -213,7 +213,7 @@ pub fn encode_xbus_version(out: &mut [u8]) -> Option<usize> {
 pub fn encode_firmware_version(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 9;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_FIRMWARE_VERSION;
     out[5] = DB0_GET_FIRMWARE_VERSION;
     out[6] = ((FW_VERSION >> 8) & 0xFF) as u8;
@@ -230,7 +230,7 @@ pub fn encode_firmware_version(out: &mut [u8]) -> Option<usize> {
 pub fn encode_code(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 5;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, RESP_GET_CODE);
+    write_frame_header(out, u16::try_from(LEN).ok()?, RESP_GET_CODE);
     out[4] = 0x00; // no feature lock
     Some(LEN)
 }
@@ -245,7 +245,7 @@ pub fn encode_hwinfo(out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 12;
     let out = output_with_capacity::<LEN>(out)?;
     // The protocol echoes the request header in the reply.
-    write_frame_header(out, LEN as u16, HEADER_GET_HWINFO);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_GET_HWINFO);
     write_u32_le(out, 4, HW_TYPE);
     write_u32_le(out, 8, FW_VERSION);
     Some(LEN)
@@ -264,7 +264,7 @@ pub fn encode_status(state: CentralState, out: &mut [u8]) -> Option<usize> {
     // [DataLen:2][Header=0x0040:2][0x62][0x22][Status][XCS]
     const LEN: usize = 8;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, HEADER_XBUS);
+    write_frame_header(out, u16::try_from(LEN).ok()?, HEADER_XBUS);
     out[4] = RESP_XH_STATUS_CHANGED;
     out[5] = RESP_DB0_STATUS_CHANGED;
     let mut status: u8 = 0;
@@ -299,7 +299,7 @@ pub fn encode_status(state: CentralState, out: &mut [u8]) -> Option<usize> {
 pub fn encode_system_state(state: CentralState, out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 20;
     let out = output_with_capacity::<LEN>(out)?;
-    write_frame_header(out, LEN as u16, RESP_SYSTEMSTATE);
+    write_frame_header(out, u16::try_from(LEN).ok()?, RESP_SYSTEMSTATE);
     // MainCurrent, ProgCurrent, FilteredMainCurrent are all 0 (no ADC)
     out[4] = 0;
     out[5] = 0;
@@ -337,7 +337,7 @@ pub fn encode_loco_mode(address: DccAddress, out: &mut [u8]) -> Option<usize> {
     const LEN: usize = 7;
     let out = output_with_capacity::<LEN>(out)?;
 
-    write_frame_header(out, LEN as u16, RESP_LOCOMODE);
+    write_frame_header(out, u16::try_from(LEN).ok()?, RESP_LOCOMODE);
     // A plain big-endian number, without the X-Bus flag bits (§3.1).
     out[4..6].copy_from_slice(&address.value().to_be_bytes());
     out[6] = LOCO_MODE_DCC;
@@ -357,7 +357,7 @@ pub fn encode_railcom_data(
     const LEN: usize = 17;
     let out = output_with_capacity::<LEN>(out)?;
 
-    write_frame_header(out, LEN as u16, RESP_RAILCOM_DATACHANGED);
+    write_frame_header(out, u16::try_from(LEN).ok()?, RESP_RAILCOM_DATACHANGED);
     write_u16_le(out, 4, address.value());
     write_u32_le(out, 6, receive_counter);
     write_u16_le(out, 10, error_counter);

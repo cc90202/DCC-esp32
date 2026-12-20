@@ -122,7 +122,7 @@ mod tests {
                 first_publication.wait();
                 first_observation.wait();
                 for iteration in 1..ITERATIONS {
-                    let marker = (iteration & 1) as u32 + 1;
+                    let marker = u32::try_from(iteration & 1).unwrap() + 1;
                     slot.publish([marker; 3]);
                     if iteration.is_multiple_of(256) {
                         thread::yield_now();
