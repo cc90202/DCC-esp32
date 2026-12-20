@@ -18,8 +18,10 @@ use super::core::{CommandOutcome, SchedulerCore};
 #[cfg(feature = "dcc-a")]
 use super::logon::LogonEvent;
 use super::railcom_discovery::RailcomDiscovery;
-use super::railcom_policy::{PacketClass, RailcomCutoutBudget, record_track_search_throttled};
-use super::slot_manager::{PacketAuthority, pom_cutout, scheduler_invariant_recovery_count};
+use super::railcom_policy::{PacketClass, RailcomCutoutBudget};
+use super::slot_manager::{
+    PacketAuthority, ScheduledPacket, pom_cutout, scheduler_invariant_recovery_count,
+};
 
 pub async fn packet_scheduler_task(
     power_quiesce_receiver: PowerQuiesceReceiver,
@@ -40,50 +42,21 @@ pub async fn packet_scheduler_task(
     #[cfg(feature = "dcc-a")]
     set_logon_identity(&mut core);
 
-    loop {
+    'turn: loop {
         if let Ok(generation) = power_quiesce_receiver.try_receive() {
             core.quiesce_for_power_on();
             sender.send(DccFrame::fence(generation)).await;
         }
 
-        // Commands are picked up within one packet interval (~8 ms), and the
-        // frame they produce waits behind at most one queued frame.
-        while let Ok(command) = command_receiver.try_receive() {
-            apply_command(
-                &mut core,
-                &mut discovery,
-                #[cfg(feature = "dcc-a")]
-                display_sender,
-                command,
-            );
-        }
-
-        core.flush_loco_response_with(|response| {
-            loco_response_sender
-                .try_send(response)
-                .map_err(|embassy_sync::channel::TrySendError::Full(response)| response)
-        });
-
-        while core.loco_response_ready()
-            && let Ok(message) = loco_request_receiver.try_receive()
-        {
-            core.handle_loco_request(
-                message,
-                Instant::now().as_ticks(),
-                crate::track_authority::accepts_current,
-                crate::track_authority::accept_epoch,
-            );
-            if !core.flush_loco_response_with(|response| {
-                loco_response_sender
-                    .try_send(response)
-                    .map_err(|embassy_sync::channel::TrySendError::Full(response)| response)
-            }) {
-                defmt::warn!(
-                    "loco response queue full; retaining request id={}",
-                    message.request_id.value()
-                );
-            }
-        }
+        process_inputs(
+            &mut core,
+            &mut discovery,
+            command_receiver,
+            loco_request_receiver,
+            loco_response_sender,
+            #[cfg(feature = "dcc-a")]
+            display_sender,
+        );
 
         #[cfg(not(feature = "dcc-a"))]
         report_slot_count(&core, display_sender, &mut prev_slot_count);
@@ -92,71 +65,33 @@ pub async fn packet_scheduler_task(
 
         core.defer_pom_while_held_off(Instant::now());
         let scheduled = core.next_packet();
-        let mut packet = scheduled.packet;
-        let class = scheduled.class;
-        let invariant_recoveries = scheduler_invariant_recovery_count();
-        if invariant_recoveries != observed_invariant_recoveries {
-            defmt::error!(
-                "scheduler: recovered invalid slot refresh state; count={}",
-                invariant_recoveries
-            );
-            observed_invariant_recoveries = invariant_recoveries;
-        }
-        let now = Instant::now();
-        let (idle_discovery_due, cutout_allowed) =
-            decide_cutout(&mut core, &discovery, &mut railcom_budget, class, now);
-
-        if idle_discovery_due {
-            if cutout_allowed {
-                packet = discovery.take_next_idle_packet(now);
-            } else {
-                record_track_search_throttled();
-            }
-        }
-
-        let cutout = match (cutout_allowed, class, packet) {
-            (true, PacketClass::Programming, packet) => {
-                pom_cutout(packet).unwrap_or(CutoutMode::PomWrite)
-            }
-            (true, _, _) => CutoutMode::Telemetry,
-            (false, _, _) => CutoutMode::None,
-        };
-        if !core.authorize_for_emission(scheduled, crate::track_authority::accepts) {
+        report_recoveries(&mut observed_invariant_recoveries);
+        let Some(frame) = prepare_frame(
+            &mut core,
+            &mut discovery,
+            &mut railcom_budget,
+            scheduled,
+            Instant::now(),
+        ) else {
             defmt::warn!("scheduler: discarded stale POM before emission");
             continue;
-        }
-        let pom_context = cutout_allowed
-            .then(|| core.pom_context_for_packet(packet))
-            .flatten();
-        let cutout = pom_context.map_or(cutout, |(_, active_cutout)| active_cutout);
-        let mut frame = DccFrame::new(packet, cutout);
-        if let Some((request_id, _)) = pom_context {
-            frame = frame.with_pom_request_id(request_id);
-        }
-        bench_diag! {
-            frame = frame.with_picked_at(now);
-        }
+        };
 
+        let packet = frame.packet();
         // POM authority is rechecked on every retry while waiting for engine capacity.
-        let emitted = match scheduled.authority {
-            PacketAuthority::None => {
-                sender.send(frame).await;
-                true
-            }
+        match scheduled.authority {
+            PacketAuthority::None => sender.send(frame).await,
             PacketAuthority::Pom { request_id, permit } => loop {
                 if !crate::track_authority::accepts(permit) {
                     core.discard_pom(request_id, permit);
-                    break false;
+                    defmt::warn!("scheduler: POM authority expired while awaiting engine capacity");
+                    continue 'turn;
                 }
                 match sender.try_send(frame) {
-                    Ok(()) => break true,
+                    Ok(()) => break,
                     Err(embassy_sync::channel::TrySendError::Full(_)) => yield_now().await,
                 }
             },
-        };
-        if !emitted {
-            defmt::warn!("scheduler: POM authority expired while awaiting engine capacity");
-            continue;
         }
         core.packet_emitted(packet);
         #[cfg(feature = "dcc-a")]
@@ -166,28 +101,107 @@ pub async fn packet_scheduler_task(
     }
 }
 
-/// Whether the idle packet carries a track search and whether a cutout opens.
-///
-/// Nothing opens while cutouts are held off; the packet then counts as one
-/// sent without a cutout.
-fn decide_cutout(
+fn report_recoveries(observed: &mut u32) {
+    let count = scheduler_invariant_recovery_count();
+    if count != *observed {
+        defmt::error!(
+            "scheduler: recovered invalid slot refresh state; count={}",
+            count
+        );
+        *observed = count;
+    }
+}
+
+/// Keep cutout accounting before the final lease check. A rejected packet
+/// must never acquire a request ID or reach the engine.
+#[inline]
+fn prepare_frame(
     core: &mut SchedulerCore,
-    discovery: &RailcomDiscovery,
-    railcom_budget: &mut RailcomCutoutBudget,
-    class: PacketClass,
+    discovery: &mut RailcomDiscovery,
+    budget: &mut RailcomCutoutBudget,
+    scheduled: ScheduledPacket,
     now: Instant,
-) -> (bool, bool) {
-    let held_off = core.cutouts_held_off(now);
-    let idle_discovery_due =
-        !held_off && matches!(class, PacketClass::Idle) && discovery.is_due(now);
-    let requested = !matches!(class, PacketClass::Idle) || idle_discovery_due;
-    let allowed = if held_off || !requested {
-        railcom_budget.note_packet_without_cutout();
-        false
-    } else {
-        railcom_budget.allow_cutout_for(class)
+) -> Option<DccFrame> {
+    let (packet, allowed) = discovery.plan_packet(
+        scheduled.packet,
+        scheduled.class,
+        budget,
+        core.cutouts_held_off(now),
+        now,
+    );
+    let cutout = match (allowed, scheduled.class) {
+        (true, PacketClass::Programming) => pom_cutout(packet).unwrap_or(CutoutMode::PomWrite),
+        (true, _) => CutoutMode::Telemetry,
+        (false, _) => CutoutMode::None,
     };
-    (idle_discovery_due, allowed)
+    if !core.authorize_for_emission(scheduled, crate::track_authority::accepts) {
+        return None;
+    }
+    let pom_context = allowed
+        .then(|| core.pom_context_for_packet(packet))
+        .flatten();
+    let cutout = pom_context.map_or(cutout, |(_, active_cutout)| active_cutout);
+    let mut frame = DccFrame::new(packet, cutout);
+    if let Some((request_id, _)) = pom_context {
+        frame = frame.with_pom_request_id(request_id);
+    }
+    bench_diag! {
+        frame = frame.with_picked_at(now);
+    }
+    Some(frame)
+}
+
+/// Commands precede locomotive requests on every turn, even when a pending
+/// response prevents the scheduler from accepting another request.
+#[inline]
+fn process_inputs(
+    core: &mut SchedulerCore,
+    discovery: &mut RailcomDiscovery,
+    commands: SchedulerCommandReceiver,
+    requests: LocoRequestReceiver,
+    responses: LocoResponseSender,
+    #[cfg(feature = "dcc-a")] display: DisplaySender,
+) {
+    while let Ok(command) = commands.try_receive() {
+        apply_command(
+            core,
+            discovery,
+            #[cfg(feature = "dcc-a")]
+            display,
+            command,
+        );
+    }
+    handle_loco_requests(core, requests, responses);
+}
+
+fn handle_loco_requests(
+    core: &mut SchedulerCore,
+    loco_request_receiver: LocoRequestReceiver,
+    loco_response_sender: LocoResponseSender,
+) {
+    let try_reply = |response| {
+        loco_response_sender
+            .try_send(response)
+            .map_err(|embassy_sync::channel::TrySendError::Full(response)| response)
+    };
+    core.flush_loco_response_with(try_reply);
+
+    while core.loco_response_ready()
+        && let Ok(message) = loco_request_receiver.try_receive()
+    {
+        core.handle_loco_request(
+            message,
+            Instant::now().as_ticks(),
+            crate::track_authority::accepts_current,
+            crate::track_authority::accept_epoch,
+        );
+        if !core.flush_loco_response_with(try_reply) {
+            defmt::warn!(
+                "loco response queue full; retaining request id={}",
+                message.request_id.value()
+            );
+        }
+    }
 }
 
 /// Tells the display how many locomotives the apps drive, when it changed.

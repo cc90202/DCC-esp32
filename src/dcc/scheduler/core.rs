@@ -321,6 +321,7 @@ impl SchedulerCore {
         self.track_cut();
     }
 
+    #[inline]
     pub(super) fn authorize_for_emission(
         &mut self,
         scheduled: ScheduledPacket,

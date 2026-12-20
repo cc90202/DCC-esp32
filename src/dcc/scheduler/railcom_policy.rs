@@ -108,7 +108,7 @@ pub(super) fn record_track_search_sent() {
         .fetch_add(1, Ordering::Relaxed);
 }
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(any(test, target_arch = "riscv32"))]
 pub(super) fn record_track_search_throttled() {
     RAILCOM_SCHEDULER
         .track_search_throttled_count
