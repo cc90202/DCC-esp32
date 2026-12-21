@@ -85,7 +85,7 @@ pub fn parse_frame(buf: &[u8]) -> Result<Z21Command, ParseError> {
             }
             Ok(Z21Command::SetBroadcastFlags)
         }
-        HEADER_XBUS => parse_xbus(frame),
+        HEADER_XBUS => parse_xbus(&frame[4..]),
         _ => Ok(Z21Command::Unknown),
     }
 }
@@ -279,36 +279,37 @@ fn parse_cv_pom_command(payload: &[u8]) -> Result<Z21Command, ParseError> {
     }
 }
 
-fn parse_xbus(buf: &[u8]) -> Result<Z21Command, ParseError> {
-    // XBus payload starts at buf[4]: X-Header, then DB0..DBn, checksum
-    if buf.len() < 6 {
+fn parse_station_command(payload: &[u8]) -> Result<Z21Command, ParseError> {
+    if payload.len() < 3 {
         return Err(ParseError::FrameTooShort);
     }
-    let xheader = buf[4];
-    let payload = &buf[4..]; // includes xheader, data bytes, checksum
+    Ok(match payload[1] {
+        DB0_GET_XBUS_VERSION => Z21Command::GetXBusVersion,
+        DB0_GET_STATUS => Z21Command::GetStatus,
+        DB0_SET_TRACK_POWER_OFF => Z21Command::SetTrackPowerOff,
+        DB0_SET_TRACK_POWER_ON => Z21Command::SetTrackPowerOn,
+        _ => Z21Command::Unknown,
+    })
+}
 
-    // Checksum: XOR of all bytes from xheader through last-before-checksum
-    let expected_cs = xbus_checksum(&payload[..payload.len() - 1]);
-    let actual_cs = payload[payload.len() - 1];
-    if expected_cs != actual_cs {
+fn parse_xbus(payload: &[u8]) -> Result<Z21Command, ParseError> {
+    if payload.len() < 2 {
+        return Err(ParseError::FrameTooShort);
+    }
+    let xheader = payload[0];
+
+    // A valid payload including its checksum has zero XOR.
+    let xor = if payload.len() == 2 {
+        xheader ^ payload[1]
+    } else {
+        xheader ^ payload[1] ^ payload[2] ^ xbus_checksum(&payload[3..])
+    };
+    if xor != 0 {
         return Err(ParseError::BadXBusChecksum);
     }
 
     match xheader {
-        XHEADER_GET_VERSION => {
-            // Needs at least xheader + DB0 + checksum = 3 bytes in payload
-            if payload.len() < 3 {
-                return Err(ParseError::FrameTooShort);
-            }
-            let db0 = payload[1];
-            match db0 {
-                DB0_GET_XBUS_VERSION => Ok(Z21Command::GetXBusVersion),
-                DB0_GET_STATUS => Ok(Z21Command::GetStatus),
-                DB0_SET_TRACK_POWER_OFF => Ok(Z21Command::SetTrackPowerOff),
-                DB0_SET_TRACK_POWER_ON => Ok(Z21Command::SetTrackPowerOn),
-                _ => Ok(Z21Command::Unknown),
-            }
-        }
+        XHEADER_GET_VERSION => parse_station_command(payload),
         XHEADER_TURNOUT_INFO => {
             // payload: [0x43, AddrH, AddrL, checksum]
             if payload.len() < 4 {
@@ -327,18 +328,7 @@ fn parse_xbus(buf: &[u8]) -> Result<Z21Command, ParseError> {
                 parse_loco_address(payload[1], payload[2]).ok_or(ParseError::InvalidAddress)?;
             Ok(Z21Command::SetLocoEstop { address: addr })
         }
-        XHEADER_GET_LOCO_INFO => {
-            // payload: [0xE3, 0xF0, AddrH, AddrL, checksum]
-            if payload.len() < 5 {
-                return Err(ParseError::FrameTooShort);
-            }
-            if payload[1] != DB0_GET_LOCO_INFO {
-                return Ok(Z21Command::Unknown);
-            }
-            let addr =
-                parse_loco_address(payload[2], payload[3]).ok_or(ParseError::InvalidAddress)?;
-            Ok(Z21Command::GetLocoInfo { address: addr })
-        }
+        XHEADER_GET_LOCO_INFO => parse_loco_query(payload),
         XHEADER_SET_LOCO_DRIVE => parse_set_loco_drive_or_function(payload),
         XHEADER_CV_POM => parse_cv_pom_command(payload),
         XHEADER_GET_FIRMWARE_VERSION => {
@@ -353,4 +343,16 @@ fn parse_xbus(buf: &[u8]) -> Result<Z21Command, ParseError> {
         }
         _ => Ok(Z21Command::Unknown),
     }
+}
+
+fn parse_loco_query(payload: &[u8]) -> Result<Z21Command, ParseError> {
+    // payload: [0xE3, 0xF0, AddrH, AddrL, checksum]
+    if payload.len() < 5 {
+        return Err(ParseError::FrameTooShort);
+    }
+    if payload[1] != DB0_GET_LOCO_INFO {
+        return Ok(Z21Command::Unknown);
+    }
+    let addr = parse_loco_address(payload[2], payload[3]).ok_or(ParseError::InvalidAddress)?;
+    Ok(Z21Command::GetLocoInfo { address: addr })
 }

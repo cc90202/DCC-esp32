@@ -808,12 +808,17 @@ fn test_invalid_frame_len_mismatch() {
 
 #[test]
 fn test_invalid_xbus_checksum() {
-    // Build a valid frame then corrupt the checksum
-    let mut frame = xbus_frame(0x21, &[0x21]);
-    let last = frame.len() - 1;
-    let last_byte = frame[last];
-    frame[last] = last_byte ^ 0xFF; // corrupt checksum
-    assert_eq!(parse_frame(&frame), Err(ParseError::BadXBusChecksum));
+    for frame in [
+        xbus_frame(XHEADER_SET_STOP, &[]),
+        xbus_frame(XHEADER_GET_VERSION, &[DB0_SET_TRACK_POWER_ON]),
+        xbus_frame(XHEADER_SET_LOCO_DRIVE, &[DB0_LOCO_SPEED128, 0, 4, 0x84]),
+    ] {
+        for index in 4..frame.len() {
+            let mut corrupted = frame.clone();
+            corrupted[index] ^= 1;
+            assert_eq!(parse_frame(&corrupted), Err(ParseError::BadXBusChecksum));
+        }
+    }
 }
 
 #[test]
