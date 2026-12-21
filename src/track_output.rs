@@ -167,7 +167,7 @@ fn start_probe_capture() {
     let reference = PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Relaxed);
     // The observed cutout-entry break releases around 49 us. Arm after it
     // settles but before the earliest channel-1 transmission.
-    wait_until_cutout_offset(reference + 64);
+    CutoutClock::snapshot().wait_until(reference + 64);
     let count = detector_edges();
     // SAFETY: read-only observation of the detector input shared with UART1.
     let gpio = unsafe { &*esp_hal::peripherals::GPIO::ptr() };
@@ -219,7 +219,6 @@ static PENDING_REFERENCE_EDGE_OFFSET_US: AtomicU32 = AtomicU32::new(0);
 static RAILCOM_WINDOW_PACKET_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static RAILCOM_WINDOW_CHANNEL: AtomicU8 = AtomicU8::new(0);
 static TRACK_OUTPUT_HW: StaticCell<TrackOutputHwCell> = StaticCell::new();
-static TRACK_OUTPUT_HW_READY: AtomicBool = AtomicBool::new(false);
 static TRACK_OUTPUT_HW_PTR: AtomicPtr<TrackOutputHwCell> = AtomicPtr::new(core::ptr::null_mut());
 
 struct TrackOutputHwCell(UnsafeCell<TrackOutputHw>);
@@ -272,10 +271,6 @@ impl TrackOutput {
             cutout: Output::new(gpio4, Level::High, OutputConfig::default()),
             cutout_timer,
         })));
-        TRACK_OUTPUT_HW_PTR.store(hw as *const _ as *mut _, Ordering::Release);
-        let was_ready = TRACK_OUTPUT_HW_READY.swap(true, Ordering::AcqRel);
-        assert!(!was_ready, "TrackOutput must be initialized only once");
-
         TRACK_ENABLED.store(false, Ordering::Release);
         store_cutout_state(CutoutState::Idle);
         CUTOUT_EVENT_WRITE_COUNT.store(0, Ordering::Release);
@@ -286,6 +281,9 @@ impl TrackOutput {
             .cutout_event_notify_fail_count
             .store(0, Ordering::Release);
 
+        // A null pointer keeps early interrupts out until hardware and state are ready.
+        // StaticCell::init enforces single initialization.
+        TRACK_OUTPUT_HW_PTR.store(core::ptr::from_mut(hw), Ordering::Release);
         Self { _private: () }
     }
 
@@ -367,22 +365,18 @@ pub(crate) fn emergency_disable() -> bool {
 
 #[inline(always)]
 fn with_hw_mut<R>(operation: impl FnOnce(&mut TrackOutputHw) -> R) -> Option<R> {
-    if !TRACK_OUTPUT_HW_READY.load(Ordering::Acquire) {
-        None
-    } else {
-        let ptr = TRACK_OUTPUT_HW_PTR.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: `ptr` is non-null and was published once by the owner of the
-        // `'static` cell, which is never freed.
-        let cell = unsafe { &(*ptr).0 };
-        // SAFETY: `TrackOutputHwCell` documents the singleton ownership invariant.
-        // `CUTOUT_STATE` remains non-idle until every ISR-side hardware access is
-        // complete, preventing RMT from entering while TIMG owns the hardware.
-        // The closure boundary prevents the mutable reference from escaping.
-        Some(operation(unsafe { &mut *cell.get() }))
+    let ptr = TRACK_OUTPUT_HW_PTR.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return None;
     }
+    // SAFETY: `ptr` is non-null and was published once by the owner of the
+    // `'static` cell, which is never freed.
+    let cell = unsafe { &(*ptr).0 };
+    // SAFETY: `TrackOutputHwCell` documents the singleton ownership invariant.
+    // `CUTOUT_STATE` remains non-idle until every ISR-side hardware access is
+    // complete, preventing RMT from entering while TIMG owns the hardware.
+    // The closure boundary prevents the mutable reference from escaping.
+    Some(operation(unsafe { &mut *cell.get() }))
 }
 
 // These `*_fast()` wrappers are the hardware-only boundary of the ISR/timer
@@ -423,32 +417,44 @@ fn now_us() -> u32 {
     Instant::now().duration_since_epoch().as_micros() as u32
 }
 
-#[inline(always)]
-fn schedule_cutout_deadline_fast(hw: &mut TrackOutputHw, offset_us: u32) -> bool {
-    let elapsed_us = now_us().wrapping_sub(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Acquire));
-    schedule_timer_us_fast(hw, offset_us.saturating_sub(elapsed_us).max(1))
-}
+/// Packet boundary for one interrupt invocation. Only the RMT ISR publishes it.
+/// RMT cannot preempt the same-priority timer ISR on this single-core target.
+/// Read the hardware clock afresh for every deadline check.
+#[derive(Clone, Copy)]
+struct CutoutClock(u32);
 
-#[inline(always)]
-fn schedule_cutout_deadline_guarded_fast(hw: &mut TrackOutputHw, offset_us: u32) -> bool {
-    schedule_cutout_deadline_fast(hw, offset_us.saturating_sub(RX_ISR_GUARD_US))
-}
-
-#[inline(always)]
-fn wait_until_cutout_offset(expected_offset_us: u32) {
-    while now_us().wrapping_sub(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Acquire)) < expected_offset_us
-    {
-        core::hint::spin_loop();
+impl CutoutClock {
+    #[inline(always)]
+    fn snapshot() -> Self {
+        Self(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Acquire))
     }
-}
 
-#[inline(always)]
-fn record_deadline_lateness(expected_offset_us: u32) {
-    let elapsed_us = now_us().wrapping_sub(CUTOUT_TIMER_ORIGIN_US.load(Ordering::Acquire));
-    let lateness_us = elapsed_us.saturating_sub(expected_offset_us);
-    CUTOUT
-        .cutout_max_deadline_lateness_us
-        .fetch_max(lateness_us, Ordering::Relaxed);
+    #[inline(always)]
+    fn schedule(self, hw: &mut TrackOutputHw, offset_us: u32) -> bool {
+        let elapsed_us = now_us().wrapping_sub(self.0);
+        schedule_timer_us_fast(hw, offset_us.saturating_sub(elapsed_us).max(1))
+    }
+
+    #[inline(always)]
+    fn schedule_guarded(self, hw: &mut TrackOutputHw, offset_us: u32) -> bool {
+        self.schedule(hw, offset_us.saturating_sub(RX_ISR_GUARD_US))
+    }
+
+    #[inline(always)]
+    fn wait_until(self, expected_offset_us: u32) {
+        while now_us().wrapping_sub(self.0) < expected_offset_us {
+            core::hint::spin_loop();
+        }
+    }
+
+    #[inline(always)]
+    fn record_lateness(self, expected_offset_us: u32) {
+        let elapsed_us = now_us().wrapping_sub(self.0);
+        let lateness_us = elapsed_us.saturating_sub(expected_offset_us);
+        CUTOUT
+            .cutout_max_deadline_lateness_us
+            .fetch_max(lateness_us, Ordering::Relaxed);
+    }
 }
 
 #[inline(always)]
@@ -648,7 +654,7 @@ pub(crate) fn request_cutout_from_isr(request: CutoutRequest) -> bool {
         // on the exact microsecond.
         let cutout_start_deadline = reference_edge_offset_us + CUTOUT_CONTROL_START_US;
         let armed_deadline = cutout_start_deadline.saturating_sub(CUTOUT_ARM_GUARD_US);
-        if schedule_cutout_deadline_fast(hw, armed_deadline) {
+        if CutoutClock::snapshot().schedule(hw, armed_deadline) {
             true
         } else {
             cutout_off_fast(hw);
@@ -691,25 +697,21 @@ fn cutout_timer_interrupt() {
         stop_cutout_timer_fast(hw);
 
         let raw_state = CUTOUT_STATE.load(Ordering::Acquire);
+        let clock = CutoutClock::snapshot();
         match CutoutState::from_u8(raw_state) {
             Some(CutoutState::WaitingToOpen) => {
+                let reference = PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire);
                 // The timer fired CUTOUT_ARM_GUARD_US early; spin until the exact
                 // cutout-start instant so interrupt-entry jitter cannot push the
                 // short outside the RCN-217 26-32 µs window, then flip GPIO4.
-                let cutout_start_deadline = PENDING_REFERENCE_EDGE_OFFSET_US
-                    .load(Ordering::Acquire)
-                    + CUTOUT_CONTROL_START_US;
-                let origin_us = CUTOUT_TIMER_ORIGIN_US.load(Ordering::Acquire);
-                while now_us().wrapping_sub(origin_us) < cutout_start_deadline {
-                    core::hint::spin_loop();
-                }
+                let cutout_start_deadline = reference + CUTOUT_CONTROL_START_US;
+                clock.wait_until(cutout_start_deadline);
                 cutout_on_fast(hw);
                 #[cfg(feature = "dcc-a")]
                 invalidate_late_probe(cutout_start_deadline);
-                record_deadline_lateness(cutout_start_deadline);
-                let capture_start_deadline =
-                    PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CAPTURE_START_US;
-                if schedule_cutout_deadline_fast(hw, capture_start_deadline) {
+                clock.record_lateness(cutout_start_deadline);
+                let capture_start_deadline = reference + RX_CAPTURE_START_US;
+                if clock.schedule(hw, capture_start_deadline) {
                     store_cutout_state(CutoutState::WaitingCh1Open);
                 } else {
                     cutout_off_fast(hw);
@@ -720,14 +722,13 @@ fn cutout_timer_interrupt() {
                 }
             }
             Some(CutoutState::WaitingCh1Open) => {
+                let reference = PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire);
                 let packet_sequence =
                     PacketSequence::new(PENDING_CUTOUT_PACKET_SEQUENCE.load(Ordering::Acquire));
-                let capture_start_deadline =
-                    PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CAPTURE_START_US;
-                record_deadline_lateness(capture_start_deadline);
-                let split_deadline =
-                    PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CHANNEL_SPLIT_US;
-                if schedule_cutout_deadline_guarded_fast(hw, split_deadline) {
+                let capture_start_deadline = reference + RX_CAPTURE_START_US;
+                clock.record_lateness(capture_start_deadline);
+                let split_deadline = reference + RX_CHANNEL_SPLIT_US;
+                if clock.schedule_guarded(hw, split_deadline) {
                     store_cutout_state(CutoutState::Ch1Open);
                     #[cfg(feature = "dcc-a")]
                     start_probe_capture();
@@ -742,15 +743,14 @@ fn cutout_timer_interrupt() {
                 }
             }
             Some(CutoutState::Ch1Open) => {
+                let reference = PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire);
                 let packet_sequence =
                     PacketSequence::new(PENDING_CUTOUT_PACKET_SEQUENCE.load(Ordering::Acquire));
-                let split_deadline =
-                    PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + RX_CHANNEL_SPLIT_US;
-                wait_until_cutout_offset(split_deadline);
-                record_deadline_lateness(split_deadline);
-                let channel2_end_deadline =
-                    PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + CHANNEL2_END_US;
-                if schedule_cutout_deadline_guarded_fast(hw, channel2_end_deadline) {
+                let split_deadline = reference + RX_CHANNEL_SPLIT_US;
+                clock.wait_until(split_deadline);
+                clock.record_lateness(split_deadline);
+                let channel2_end_deadline = reference + CHANNEL2_END_US;
+                if clock.schedule_guarded(hw, channel2_end_deadline) {
                     store_cutout_state(CutoutState::Ch2Open);
                     close_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel1);
                     open_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel2);
@@ -770,7 +770,7 @@ fn cutout_timer_interrupt() {
                     PacketSequence::new(PENDING_CUTOUT_PACKET_SEQUENCE.load(Ordering::Acquire));
                 let channel2_end_deadline =
                     PENDING_REFERENCE_EDGE_OFFSET_US.load(Ordering::Acquire) + CHANNEL2_END_US;
-                wait_until_cutout_offset(channel2_end_deadline);
+                clock.wait_until(channel2_end_deadline);
                 // Sample the probe before restoring drive creates a detector edge.
                 #[cfg(feature = "dcc-a")]
                 finish_probe_capture(true);
@@ -778,7 +778,7 @@ fn cutout_timer_interrupt() {
                 // instant and the next preamble bit is already on the wire, so any
                 // bookkeeping done before the flip truncates its first half.
                 cutout_off_fast(hw);
-                record_deadline_lateness(channel2_end_deadline);
+                clock.record_lateness(channel2_end_deadline);
                 close_realtime_window_from_isr(packet_sequence, RailcomChannel::Channel2);
                 CUTOUT.cutout_ended_count.fetch_add(1, Ordering::Relaxed);
                 store_cutout_state(CutoutState::Idle);
