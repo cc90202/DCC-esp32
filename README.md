@@ -22,7 +22,9 @@
 
 # DCC-esp32
 
-A complete DCC command station with RailCom, written in Rust for the ESP32, together with the design files of its printed board ([`hardware/pcb/`](hardware/pcb/)).
+A DCC command station with RailCom and experimental DCC-A automatic logon,
+written in Rust for the ESP32-C6. The [PCB design files](hardware/pcb/) are
+included.
 
 `no_std` Rust firmware for a DCC command station built on the ESP32-C6, using
 `esp-hal`, Embassy async tasks and `esp-radio`. Together with its companion
@@ -53,6 +55,23 @@ logic is pure and covered by host-side tests; the rest runs on the target.
 The firmware is updated over WiFi by uploading a signed file from the browser.
 If the new version does not work, the station goes back to the previous one
 on its own.
+
+### DCC-A automatic logon (experimental)
+
+The firmware includes a **partial implementation of DCC-A (RCN-218)**.
+With the `dcc-a` feature enabled, each track power-on starts a new logon
+session. The station discovers compatible decoders over RailCom, asks for
+their preferred addresses and assigns an alternative if an address is
+already in use. The OLED shows the registered addresses.
+
+Automatic retrieval of locomotive names and function icons is still
+[pending](https://github.com/cc90202/DCC-esp32/issues/81). In the Z21 app,
+select the locomotive by address.
+
+DCC-A is **off by default**. To try it, enable DCC-A on the decoder and
+build the firmware with `cargo build-esp-release --features dcc-a`.
+See [issue #52](https://github.com/cc90202/DCC-esp32/issues/52) for progress
+and remaining compatibility checks.
 
 ## Hardware documentation
 
@@ -131,6 +150,7 @@ not been built yet.
 |---------|--------------|
 | `cargo build-esp` | Debug build for the ESP32-C6 |
 | `cargo build-esp-release` | Release build (LTO, size-optimized) |
+| `cargo build-esp-release --features dcc-a` | Release build with experimental DCC-A automatic logon |
 | `cargo check-esp` | Type-check for the ESP32-C6, without building an image |
 | `cargo test-host` | Run the unit tests on the PC |
 | `cargo run --release` | Write the firmware over USB and open the serial monitor |
