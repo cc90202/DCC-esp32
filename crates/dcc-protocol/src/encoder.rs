@@ -197,10 +197,10 @@ pub fn encode_dcc_data_portion(packet: &DccPacket) -> Result<EncodedDccData, Enc
     })
 }
 
-fn encode_packet_tail<const N: usize>(
+fn encode_packet_tail<T, const N: usize>(
     packet: DccPacket,
-    pulses: &mut Vec<PulseCode, N>,
-    mut push: impl FnMut(&mut Vec<PulseCode, N>, PulseCode) -> Result<(), EncodeError>,
+    pulses: &mut Vec<T, N>,
+    mut push: impl FnMut(&mut Vec<T, N>, PulseCode) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     push(pulses, dcc_bit_to_pulse(false))?;
 
@@ -238,6 +238,26 @@ fn push_pulse<const N: usize>(
     pulses
         .push(pulse)
         .map_err(|_| EncodeError::PulseBufferOverflow)
+}
+
+/// Append the variable tail in the backend's native pulse type.
+/// Returns the full packet duration in microseconds, including the fixed preamble.
+///
+/// # Errors
+/// Returns [`EncodeError::PulseBufferOverflow`] when the remaining capacity
+/// is insufficient. Discard any partial output in that case.
+pub fn encode_into<T>(
+    packet: &DccPacket,
+    out: &mut Vec<T, MAX_DATA_PULSES>,
+    map: impl Fn(PulseCode) -> T,
+) -> Result<u32, EncodeError> {
+    let mut duration = PREAMBLE_DURATION_US;
+    encode_packet_tail(*packet, out, |buf, pulse| {
+        duration += u32::from(pulse.length1) + u32::from(pulse.length2);
+        buf.push(map(pulse))
+            .map_err(|_| EncodeError::PulseBufferOverflow)
+    })?;
+    Ok(duration)
 }
 
 #[cfg(test)]
@@ -339,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn native_encoding_reports_insufficient_remaining_capacity() {
+        let mut out = Vec::new();
+        out.resize_default(MAX_DATA_PULSES - 1).unwrap();
+        assert_eq!(
+            encode_into(&DccPacket::Idle, &mut out, |pulse| pulse.length1),
+            Err(EncodeError::PulseBufferOverflow)
+        );
+    }
+
+    #[test]
     fn every_packet_kind_encodes_to_one_pulse_per_bit() {
         let addr_short = DccAddress::new_short(3).unwrap();
         let addr_long = DccAddress::new_long(9999).unwrap();
@@ -374,6 +404,11 @@ mod tests {
         ];
 
         for packet in &packets {
+            let reference = encode_dcc_data_portion(packet).unwrap();
+            let mut out = Vec::new();
+            let duration = encode_into(packet, &mut out, |p| p).unwrap();
+            assert_eq!(duration, reference.dcc_duration_us);
+            assert_eq!(out, reference.pulses);
             let pulses = encode_dcc_packet(packet)
                 .unwrap_or_else(|e| panic!("encode failed for {packet:?}: {e:?}"));
             // Preamble, start bit, 8 bits per byte, a separator between

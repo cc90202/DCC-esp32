@@ -4,8 +4,6 @@
 # when it drops within the limit, never add a line.
 #
 # Format: "<cognitive> <file>::<function>"
-25 src/dcc/engine.rs::dcc_engine_task
 17 src/track_output.rs::cutout_timer_interrupt
 17 src/track_output.rs::cutout_timer_interrupt::<anonymous>
-20 crates/z21/src/parsing.rs::parse_xbus
 16 src/dcc/scheduler/slot_manager/locomotives.rs::SlotManager::handle_loco_request

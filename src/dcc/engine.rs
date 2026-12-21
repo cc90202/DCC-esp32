@@ -7,10 +7,10 @@ use crate::macros::bench_diag;
 use crate::rmt_dcc as rmt_driver;
 use crate::station_status::{FaultCause, FaultEvent};
 use crate::system_status::channels::FaultEventSender;
-use dcc_protocol::encoder::{EncodeError, PulseCode as DccPulseCode, encode_dcc_data_portion};
+use dcc_protocol::encoder::{EncodeError, PulseCode as DccPulseCode, encode_into};
 use dcc_protocol::timing::MAX_DATA_PULSES;
 
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_deadline};
 use esp_hal::gpio::Level;
 use esp_hal::rmt::PulseCode;
 use heapless::Vec;
@@ -50,7 +50,6 @@ impl core::error::Error for IdleWaveformBuildError {}
 #[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
 enum EngineEncodeError {
     Dcc(EncodeError),
-    RmtBufferOverflow,
 }
 
 struct EncodedRmtPacket {
@@ -74,6 +73,68 @@ pub(crate) fn build_idle_rmt_buffer() -> Result<IdleRmtBuffer, IdleWaveformBuild
     Ok(buf)
 }
 
+struct IsrWatchdog {
+    heartbeat: u32,
+    progress: Instant,
+    last_log: Option<Instant>,
+}
+
+enum TimeoutAction {
+    Retry,
+    Pause,
+    Reset,
+}
+
+impl IsrWatchdog {
+    #[inline]
+    fn observe(&mut self) -> bool {
+        let heartbeat = rmt_driver::isr_heartbeat();
+        if heartbeat == self.heartbeat {
+            return false;
+        }
+        self.heartbeat = heartbeat;
+        self.progress = Instant::now();
+        crate::liveness::beat(crate::liveness::Task::Dcc);
+        true
+    }
+
+    #[cold]
+    fn on_timeout(&mut self, fault_sender: FaultEventSender) -> TimeoutAction {
+        if self.observe() || rmt_driver::is_consumed() {
+            return TimeoutAction::Retry;
+        }
+        if crate::track_output::inhibited() && !crate::track_output::is_track_enabled() {
+            let now = Instant::now();
+            if self
+                .last_log
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
+            {
+                defmt::warn!("RMT watchdog: stall while the track is inhibited; waiting");
+                self.last_log = Some(now);
+            }
+            return TimeoutAction::Pause;
+        }
+        let heartbeat = self.heartbeat;
+        // Cut bridge power before logging, channel delivery or reset
+        // grace time. A full fault queue must not keep the track live.
+        if !crate::track_output::emergency_disable() {
+            defmt::error!("RMT watchdog: track output hardware unavailable");
+        }
+        defmt::error!(
+            "RMT ISR heartbeat stalled: heartbeat={}, idle_timeout_ms={}",
+            heartbeat,
+            ISR_WATCHDOG_TIMEOUT.as_millis()
+        );
+        if fault_sender
+            .try_send(FaultEvent::FaultLatched(FaultCause::Internal))
+            .is_err()
+        {
+            defmt::error!("RMT watchdog: fault queue full; track disabled, resetting");
+        }
+        TimeoutAction::Reset
+    }
+}
+
 /// Pure async feeder paced by the ISR ACK.
 pub(crate) async fn dcc_engine_task(
     receiver: DccFrameReceiver,
@@ -82,71 +143,32 @@ pub(crate) async fn dcc_engine_task(
 ) -> ! {
     defmt::info!("DCC engine feeder started");
 
-    let mut last_heartbeat = rmt_driver::isr_heartbeat();
-    let mut last_progress = Instant::now();
-    let mut last_ota_stall_log = None;
+    let mut watchdog = IsrWatchdog {
+        heartbeat: rmt_driver::isr_heartbeat(),
+        progress: Instant::now(),
+        last_log: None,
+    };
 
     loop {
         while !rmt_driver::is_consumed() {
-            let heartbeat = rmt_driver::isr_heartbeat();
-            if heartbeat != last_heartbeat {
-                last_heartbeat = heartbeat;
-                last_progress = Instant::now();
-                crate::liveness::beat(crate::liveness::Task::Dcc);
-            }
-
+            watchdog.observe();
             // Sleep until the ISR consumes the slot, but keep the original
             // heartbeat-based watchdog deadline instead of waiting forever.
-            let elapsed = Instant::now().duration_since(last_progress);
-            let remaining = ISR_WATCHDOG_TIMEOUT
-                .checked_sub(elapsed)
-                .unwrap_or(Duration::MIN);
-            if with_timeout(remaining, rmt_driver::wait_for_packet_consumed())
+            let deadline = watchdog.progress + ISR_WATCHDOG_TIMEOUT;
+            if with_deadline(deadline, rmt_driver::wait_for_packet_consumed())
                 .await
                 .is_ok()
             {
                 continue;
             }
 
-            // A timeout is fatal only when both the packet remains pending and
-            // the ISR heartbeat failed to advance during the watchdog window.
-            let heartbeat = rmt_driver::isr_heartbeat();
-            if heartbeat != last_heartbeat {
-                last_heartbeat = heartbeat;
-                last_progress = Instant::now();
-                crate::liveness::beat(crate::liveness::Task::Dcc);
-            } else if !rmt_driver::is_consumed() {
-                if crate::track_output::inhibited() && !crate::track_output::is_track_enabled() {
-                    let now = Instant::now();
-                    if last_ota_stall_log
-                        .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
-                    {
-                        defmt::warn!("RMT watchdog: stall while the track is inhibited; waiting");
-                        last_ota_stall_log = Some(now);
-                    }
-                    // The expired watchdog deadline must not become a busy
-                    // loop during flash work. Do not claim DCC progress here.
-                    Timer::after(ISR_WATCHDOG_TIMEOUT).await;
-                    continue;
+            match watchdog.on_timeout(fault_sender) {
+                TimeoutAction::Retry => continue,
+                TimeoutAction::Pause => Timer::after(ISR_WATCHDOG_TIMEOUT).await,
+                TimeoutAction::Reset => {
+                    Timer::after(ISR_RESET_GRACE_PERIOD).await;
+                    crate::restart::restart();
                 }
-                // Cut bridge power before logging, channel delivery or reset
-                // grace time. A full fault queue must not keep the track live.
-                if !crate::track_output::emergency_disable() {
-                    defmt::error!("RMT watchdog: track output hardware unavailable");
-                }
-                defmt::error!(
-                    "RMT ISR heartbeat stalled: heartbeat={}, idle_timeout_ms={}",
-                    heartbeat,
-                    ISR_WATCHDOG_TIMEOUT.as_millis()
-                );
-                if fault_sender
-                    .try_send(FaultEvent::FaultLatched(FaultCause::Internal))
-                    .is_err()
-                {
-                    defmt::error!("RMT watchdog: fault queue full; track disabled, resetting");
-                }
-                Timer::after(ISR_RESET_GRACE_PERIOD).await;
-                crate::restart::restart();
             }
         }
 
@@ -256,15 +278,16 @@ pub(crate) mod frame_queue_stats {
 }
 
 fn encode_packet_to_rmt_data(packet: &DccPacket) -> Result<EncodedRmtPacket, EngineEncodeError> {
-    let encoded = encode_dcc_data_portion(packet).map_err(EngineEncodeError::Dcc)?;
-    let data =
-        convert_to_rmt(&encoded.pulses).map_err(|()| EngineEncodeError::RmtBufferOverflow)?;
+    let mut data = Vec::new();
+    let dcc_duration_us = encode_into(packet, &mut data, |pulse| convert_pulse_to_rmt(&pulse))
+        .map_err(EngineEncodeError::Dcc)?;
     Ok(EncodedRmtPacket {
         data,
-        dcc_duration_us: encoded.dcc_duration_us,
+        dcc_duration_us,
     })
 }
 
+#[inline(always)]
 fn convert_pulse_to_rmt(pulse: &DccPulseCode) -> PulseCode {
     let level1 = if pulse.level1 {
         Level::High
@@ -277,14 +300,6 @@ fn convert_pulse_to_rmt(pulse: &DccPulseCode) -> PulseCode {
         Level::Low
     };
     PulseCode::new(level1, pulse.length1, level2, pulse.length2)
-}
-
-fn convert_to_rmt(pulses: &[DccPulseCode]) -> Result<Vec<PulseCode, MAX_DATA_PULSES>, ()> {
-    let mut buf = Vec::new();
-    for pulse in pulses {
-        buf.push(convert_pulse_to_rmt(pulse)).map_err(|_| ())?;
-    }
-    Ok(buf)
 }
 
 #[cfg(test)]
