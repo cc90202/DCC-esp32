@@ -5,23 +5,27 @@
 
 use core::cell::Cell;
 
-use embassy_net::{IpAddress, IpEndpoint};
+use embassy_net::IpEndpoint;
 
 use crate::application::LeasePermit;
 use crate::application::StatusModel;
 use crate::application::pom::PomSession;
+use crate::application::z21_sessions::SessionId;
 use crate::dcc::cv::channels::PomRequestSender;
 use crate::dcc::scheduler::channels::{LocoRequestSender, LocoResponseReceiver};
+use crate::dcc::{LocoRequest, LocoRequestResult};
 use crate::system_status::channels::FaultEventSender;
 
-/// POM requests keyed by client host address; replies go to the full endpoint
-/// the request came from, since mobile apps rotate their UDP source port.
-pub(super) type Z21PomSession = PomSession<IpAddress, IpEndpoint>;
+/// POM requests keyed by the session generation; replies use the original endpoint.
+pub(super) type Z21PomSession = PomSession<SessionId, IpEndpoint>;
 
 /// Dependencies shared by every Z21 handler, built once per UDP frame.
 pub(super) struct Z21Ctx<'a> {
     /// Sender of the frame being handled.
     pub endpoint: IpEndpoint,
+    pub session: Option<SessionId>,
+    /// None means no mutation was attempted. A missing result means execution is uncertain.
+    pub mutation: Cell<Option<(LocoRequest, Option<LocoRequestResult>)>>,
     pub status_model: &'a StatusModel,
     pub lease_permit: Option<LeasePermit>,
     pub fault_sender: &'a FaultEventSender,

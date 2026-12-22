@@ -2440,3 +2440,50 @@ fn filler_turns_rotate_among_the_stopped_slots() {
         );
     }
 }
+
+#[test]
+fn roco_function_takeover_preserves_motion_and_disconnect_stops_only_old_owners_loco() {
+    use crate::application::z21_sessions::{CLIENT_TIMEOUT_MS, Clients, LocoOwners};
+
+    let mut clients = Clients::new();
+    let a = clients.observe(1, 1, 0).unwrap();
+    let b = clients.observe(2, 2, 1).unwrap();
+    let mut owners = LocoOwners::new();
+    let mut manager = SlotManager::new();
+    let speed = ls(8, SpeedFormat::Speed128);
+
+    for n in [4, 6] {
+        let request = LocoRequest::SetSpeed {
+            address: addr(n),
+            speed,
+            direction: Direction::Forward,
+        };
+        assert!(owners.observe(request, Some(a), manager.handle_loco_request(request)));
+    }
+    let function = FunctionIndex::new(0).unwrap();
+    let request = LocoRequest::SetFunction {
+        address: addr(4),
+        function,
+        change: FunctionChange::Enable,
+    };
+    let result = manager.handle_loco_request(request);
+    assert!(matches!(result, LocoRequestResult::Updated(snapshot)
+        if snapshot.speed == speed && snapshot.direction == Direction::Forward
+        && snapshot.functions.is_enabled(function)));
+    assert!(owners.observe(request, Some(b), result));
+
+    assert!(clients.expire(CLIENT_TIMEOUT_MS));
+    let orphan = owners.first_orphan(|id| clients.is_live(id)).unwrap();
+    assert_eq!(orphan, addr(6));
+    let stop = LocoRequest::EmergencyStop { address: orphan };
+    assert!(
+        matches!(manager.handle_loco_request(stop), LocoRequestResult::Updated(snapshot)
+        if snapshot.speed.is_zero())
+    );
+    owners.forget(orphan);
+    assert_eq!(owners.first_orphan(|id| clients.is_live(id)), None);
+    assert!(
+        matches!(manager.handle_loco_request(LocoRequest::GetState { address: addr(4) }),
+        LocoRequestResult::Found(snapshot) if snapshot.speed == speed)
+    );
+}

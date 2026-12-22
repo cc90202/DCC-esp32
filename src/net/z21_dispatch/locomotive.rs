@@ -239,6 +239,8 @@ async fn apply_requested_change(
     )
     .await;
 
+    ctx.mutation
+        .set(Some((request, response.map(|reply| reply.result))));
     let outcome = resolve_loco_command(
         loco_slots,
         address,

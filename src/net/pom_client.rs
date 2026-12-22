@@ -91,7 +91,10 @@ async fn submit(
     ctx: &Z21Ctx<'_>,
     job: PomJob,
 ) -> usize {
-    match session.submit(ctx.endpoint.addr, ctx.endpoint, job) {
+    let Some(client) = ctx.session else {
+        return encode_nack(out);
+    };
+    match session.submit(client, ctx.endpoint, job) {
         PomSubmission::Start(start) => {
             let completion = start_request(
                 start,

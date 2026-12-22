@@ -224,7 +224,7 @@ Commit messages follow Conventional Commits and are validated with `cocogitto`.
 
 - [ ] Service-mode programming on a separate track. The packet encoder already
       builds the verify and write packets; what is missing is hardware.
-- [ ] Z21 multi-client support (multiple apps controlling the same station)
+- [ ] Rev-B bench validation of [Z21 multi-client support](docs/specs/z21-multiclient.md)
 - [ ] 3D-printed box for the board
 - [ ] LocoNet integration
 

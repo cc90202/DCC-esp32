@@ -327,6 +327,23 @@ impl<Client: Copy + Eq, Reply: Copy> PomSession<Client, Reply> {
         }
     }
 
+    /// A disconnected session cannot receive an old CV response or launch
+    /// queued work after a new session appears on the same host. The actor
+    /// still completes an attempt already handed to it and releases refresh.
+    pub(crate) fn discard_disconnected(&mut self, is_live: impl Fn(Client) -> bool) {
+        if let Some(flight) = &mut self.in_flight
+            && !is_live(flight.ticket.client)
+        {
+            flight.answered = true;
+        }
+        self.queued = self.queued.filter(|ticket| is_live(ticket.client));
+    }
+
+    #[must_use]
+    pub(crate) fn active_client(&self) -> Option<Client> {
+        self.in_flight.as_ref().map(|flight| flight.ticket.client)
+    }
+
     /// Ends the request in flight as [`PomOutcome::Unavailable`] once its
     /// deadline has passed.
     #[must_use]
@@ -470,6 +487,7 @@ mod tests {
             panic!("the slot must be free");
         };
         assert_eq!(start.job, job);
+        assert_eq!(session.active_client(), Some(client));
         session.arm_deadline(1_000);
         start
     }
@@ -650,6 +668,27 @@ mod tests {
                 next: None,
             }
         );
+    }
+
+    #[test]
+    fn disconnected_client_drops_queued_write_and_old_response_but_releases_refresh() {
+        let mut session = Session::new();
+        let first = start(&mut session, OWNER, 10, read(8));
+        assert_eq!(session.submit(OWNER, 10, write(29, 2)), queued());
+        session.discard_disconnected(|client| client != OWNER);
+        assert_eq!(session.submit(OTHER, 10, read(7)), PomSubmission::Busy);
+        let completion = session.complete(first.request_id, PomOutcome::Value(5));
+        assert_eq!(completion.delivery, None);
+        assert_eq!(completion.next, None);
+        assert_eq!(
+            completion.release,
+            Some(LocoRequest::ReleasePomRefresh { address: address() })
+        );
+        assert!(session.active_client().is_none());
+        assert!(matches!(
+            session.submit(OTHER, 10, read(7)),
+            PomSubmission::Start(_)
+        ));
     }
 
     #[test]

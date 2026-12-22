@@ -1,0 +1,63 @@
+# Z21 multi-client (issue #46)
+
+The station accepts up to ten client hosts regardless of the twelve-locomotive
+scheduler capacity. It uses the Roco takeover model. An accepted drive or
+function command immediately takes control of its locomotive, and the previous
+controller can take it back by sending another command. The speed and direction
+are preserved during a function-only takeover. Queries and emergency stops
+leave the owner unchanged.
+
+The independent lease watchdog protects track power. All admitted hosts share
+one lease epoch. The network task separately tracks the session responsible for
+each scheduler address. At 70 seconds of inactivity or on LAN_LOGOFF, the
+departing session's locomotives receive addressed emergency stops. The last
+departure cuts the bridge. If a scheduler mutation or stop has an uncertain
+result, the station disables track power and requires a new acquisition. An
+emergency stop remains available even when the client table is full.
+
+The client key is the source IP. The latest source port receives direct and
+unsolicited messages. This preserves the mobile port rotation observed on
+Rev-B. Two applications sharing an IP also share a session, subscriptions,
+broadcast flags and locomotive responsibility. A new session generation after
+expiry or logoff prevents an old ownership reference from matching the
+returning host.
+
+Each session has at most 16 FIFO locomotive subscriptions. Flag 0x00000001
+enables subscribed locomotive changes, 0x00010000 enables all locomotive
+changes, and 0x00000100 enables system-state broadcasts. Until a client sets its
+flags, subscribed changes and system state are enabled. Power and short-circuit
+status reach every admitted host. Pending locomotive notifications are
+coalesced by address, served in round-robin order and bounded by the fixed
+scheduler capacity. Direct replies retain their original semantics. The LAN
+encoder keeps the X-BUS-specific busy bit clear.
+
+An explicit locomotive emergency stop or an emergency speed code is processed
+as a safety command. Ordinary speed zero still takes responsibility. POM
+remains single-flight. A departed session's queued POM work and old replies
+are discarded. An attempt already handed to the actor may complete and releases
+its refresh slot normally.
+
+## Rev-B acceptance
+
+Use the merged optimization baseline and the same decoder, DCC-A build setting
+and measurement setup for both builds.
+
+| Scenario | Expected |
+| --- | --- |
+| A drives 4 and 6, B drives 5 | Each train responds independently. |
+| A and B follow 4, B changes F0 while 4 is moving | Both see the new function. Speed and direction stay unchanged. B becomes the responsible session. A can take it back with a drive command. |
+| B takes 4 again, A disconnects | At expiry only 6 stops. B's 4 and 5 keep driving. |
+| Last host disappears or sends LAN_LOGOFF | Track power is cut. Returning clients must request GO. |
+| C requests emergency stop, including with a full client table | STOP works and does not transfer locomotive responsibility. |
+| Client repeats with a new UDP source port | Session remains active and updates reach the new port. |
+| JMRI requests all locomotive changes, apps use subscriptions | Each receives its requested changes and track status. |
+| POM with another throttle active, followed by fault/OTA and recovery | Existing POM admission and power interlock work. Queued work from a departed session does not execute. |
+| 1, 2, 5 and 10 client hosts; 1, 6 and 12 moving locos | Compare CPU, RTT, reply loss, RAM and RMT/RailCom timing. Reject the eleventh client and excess moving addresses. |
+
+Capture actual mobile port, broadcast flags, keepalive and LAN_LOGOFF behavior
+when selecting a loco, switching apps, locking the phone and closing it. The
+first implementation uses explicit logoff immediately and the planned 70 s
+inactivity timeout. Confirm these choices on the physical station.
+
+Protocol reference: Z21 LAN protocol v1.13, sections 1.1, 2.2, 2.16, 4.1–4.5.
+Roco takeover behavior is described in the Z21 operating manual, section 2.1.
