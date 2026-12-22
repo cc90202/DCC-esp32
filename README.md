@@ -61,8 +61,8 @@ on its own.
 
 ### Z21 multi-client control
 
-Several phones, tablets or PCs can operate different locomotives at the same
-time. Following the Roco takeover model, an accepted speed, direction or
+Multiple Z21-compatible controllers can operate different locomotives at the
+same time. Following the Roco takeover model, an accepted speed, direction or
 function command transfers control of that locomotive to the sending client.
 Subscribed clients receive synchronized speed, direction and function updates.
 
@@ -75,7 +75,7 @@ connection used a [scripted JMRI throttle](tools/jmri_z21_throttle.py) to
 verify bidirectional takeover, independent locomotive control, disconnection
 and STOP/GO. See the
 [multi-client specification](docs/specs/z21-multiclient.md) for the protocol
-behavior and remaining validation scenarios.
+behavior.
 
 ### DCC-A automatic logon (experimental)
 
