@@ -245,9 +245,6 @@ Commit messages follow Conventional Commits and are validated with `cocogitto`.
 
 - [ ] Service-mode programming on a separate track. The packet encoder already
       builds the verify and write packets; what is missing is hardware.
-- [ ] Remaining [Z21 multi-client bench tests](docs/specs/z21-multiclient.md):
-      multiple phones, unexpected connection loss, maximum load and POM with
-      concurrent controllers.
 - [ ] 3D-printed box for the board
 - [ ] LocoNet integration
 
