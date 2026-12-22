@@ -321,6 +321,62 @@ fn loco_requests_return_authoritative_inserted_updated_and_found_snapshots() {
 }
 
 #[test]
+fn function_only_commands_never_send_speed_even_during_refresh() {
+    for (change, enabled) in [
+        (FunctionChange::Enable, true),
+        (FunctionChange::Toggle, true),
+        (FunctionChange::Disable, false),
+    ] {
+        let mut manager = SlotManager::new();
+        let function = FunctionIndex::new(2).unwrap();
+        let result = manager.handle_loco_request(LocoRequest::SetFunction {
+            address: addr(3),
+            function,
+            change,
+        });
+        assert!(matches!(result, LocoRequestResult::Inserted(snapshot)
+            if snapshot.functions.is_enabled(function) == enabled
+            && snapshot.speed == ls(0, SpeedFormat::Speed28)
+            && snapshot.direction == Direction::Forward));
+        let mut groups = 0;
+        for _ in 0..100 {
+            if let Some(packet) = manager.build_next_packet() {
+                assert!(matches!(packet, DccPacket::FunctionGroup { .. }));
+                groups += 1;
+            }
+        }
+        assert!(groups > usize::from(DIRTY_FUNCTION_RETRY_COUNT) + 1);
+    }
+}
+
+#[test]
+fn function_commands_preserve_motion_and_respect_slot_admission() {
+    let mut manager = SlotManager::new();
+    fill_with_moving_locomotives(&mut manager);
+    let toggle = |address| LocoRequest::SetFunction {
+        address,
+        function: FunctionIndex::new(2).unwrap(),
+        change: FunctionChange::Toggle,
+    };
+    assert!(matches!(manager.handle_loco_request(toggle(addr(12))),
+        LocoRequestResult::Updated(snapshot) if snapshot.address == addr(12)
+        && snapshot.speed == ls(12, SpeedFormat::Speed128)
+        && snapshot.direction == Direction::Forward));
+    let before = manager.clone();
+    assert_eq!(
+        manager.handle_loco_request(toggle(addr(13))),
+        LocoRequestResult::Full
+    );
+    assert_eq!(manager, before);
+
+    assert!(manager.request_emergency_stop(addr(4)));
+    drain_pending_slot_transmissions(&mut manager);
+    assert!(matches!(manager.handle_loco_request(toggle(addr(13))),
+        LocoRequestResult::Replaced { removed, inserted }
+        if removed == addr(4) && inserted.address == addr(13)));
+}
+
+#[test]
 fn function_toggle_is_resolved_against_scheduler_state() {
     let mut manager = SlotManager::new();
     let address = addr(9);
