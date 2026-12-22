@@ -6,6 +6,9 @@
 use defmt::warn;
 use embassy_net::IpEndpoint;
 use embassy_net::udp::UdpSocket;
+use embassy_time::{Duration, with_timeout};
+
+const REPLY_TIMEOUT: Duration = Duration::from_millis(10);
 
 /// Length of an encoded reply, or zero when the encoder refused to write one.
 ///
@@ -33,5 +36,8 @@ pub(super) async fn send_reply(
     if len == 0 {
         return Ok(());
     }
-    socket.send_to(&buf[..len], endpoint).await.map_err(|_| ())
+    with_timeout(REPLY_TIMEOUT, socket.send_to(&buf[..len], endpoint))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
 }

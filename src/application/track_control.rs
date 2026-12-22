@@ -137,7 +137,7 @@ pub(crate) struct StatusBroadcastPlan {
     pub(crate) messages: [Option<StatusBroadcast>; 3],
 }
 
-/// Frames sent to the lease owner for a status event.
+/// Frames sent to connected clients for a status event.
 ///
 /// A stop and a latched fault both cut the bridge here, so both report the
 /// track off; `LAN_X_BC_STOPPED` is never sent, because the Z21 protocol and
@@ -172,7 +172,7 @@ pub(crate) const fn plan_status_broadcast(
     StatusBroadcastPlan { messages }
 }
 
-/// Frames sent to the lease owner after the status model was rebuilt from
+/// Frames sent to connected clients after the status model was rebuilt from
 /// the fault manager, when the events that changed it were dropped.
 ///
 /// Any change sends the snapshot; a change of track power and a new short
@@ -212,7 +212,7 @@ pub(crate) const fn plan_resync_broadcast(
 /// A track already powered is reported on, and a latched fault, which
 /// refuses the request, off. Otherwise an emergency stop is being lifted:
 /// the `LAN_X_BC_TRACK_POWER_ON` broadcast sent once the track is really
-/// powered answers the lease owner who asked. Nothing waits here, so a stop
+/// powered answers the client who asked. Nothing waits here, so a stop
 /// in the same datagram is read at once.
 #[must_use]
 pub(crate) const fn power_on_answer(track_enabled: bool, fault_latched: bool) -> Option<bool> {

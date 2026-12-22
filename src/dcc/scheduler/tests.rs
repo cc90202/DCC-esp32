@@ -9,6 +9,7 @@ use super::slot_manager::{
     scheduler_invariant_recovery_count, scheduler_tick_ms_for_slot_count,
 };
 use super::*;
+use crate::authority::TrackPowerGeneration;
 use crate::dcc::CutoutMode;
 use crate::dcc::FunctionGroupKind;
 use dcc_protocol::packet::PomCv;
@@ -99,12 +100,20 @@ fn expired_loco_request_is_rejected_without_mutating_scheduler_state() {
                 direction: Direction::Forward,
             },
             permit: Some(permit()),
+            power_generation: Some(TrackPowerGeneration::new(1)),
         },
         deadline: LocoRequestDeadline::from_ticks(100),
     };
 
     assert_eq!(
-        handle_loco_request_message(&mut manager, message, 100, |_| true, |_| true),
+        handle_loco_request_message(
+            &mut manager,
+            message,
+            100,
+            Some(TrackPowerGeneration::new(1)),
+            |_| true,
+            |_| true
+        ),
         LocoResponse {
             request_id: LocoRequestId::new(4),
             result: LocoRequestResult::Expired,
@@ -126,12 +135,13 @@ fn unexpired_loco_request_is_applied_before_its_deadline() {
                 direction: Direction::Forward,
             },
             permit: Some(permit()),
+            power_generation: Some(TrackPowerGeneration::new(1)),
         },
         deadline: LocoRequestDeadline::from_ticks(101),
     };
 
     assert!(matches!(
-        handle_loco_request_message(&mut manager, message, 100, |_| true, |_| true),
+        handle_loco_request_message(&mut manager, message, 100, Some(TrackPowerGeneration::new(1)), |_| true, |_| true),
         LocoResponse {
             request_id,
             result: LocoRequestResult::Inserted(_),
@@ -142,7 +152,11 @@ fn unexpired_loco_request_is_applied_before_its_deadline() {
 fn loco_message(request: LocoRequest, permit: Option<LeasePermit>) -> LocoRequestMessage {
     LocoRequestMessage {
         request_id: LocoRequestId::new(6),
-        request: SchedulerRequest::Loco { request, permit },
+        request: SchedulerRequest::Loco {
+            request,
+            permit,
+            power_generation: Some(TrackPowerGeneration::new(1)),
+        },
         deadline: LocoRequestDeadline::from_ticks(101),
     }
 }
@@ -166,6 +180,7 @@ fn lease_bound_request_needs_a_permit_both_authority_and_scheduler_accept() {
                 &mut manager,
                 message,
                 100,
+                Some(TrackPowerGeneration::new(1)),
                 |_| authority_accepts,
                 |_| true
             )
@@ -178,7 +193,15 @@ fn lease_bound_request_needs_a_permit_both_authority_and_scheduler_accept() {
 
     let get_state = loco_message(LocoRequest::GetState { address: addr(3) }, None);
     assert_eq!(
-        handle_loco_request_message(&mut manager, get_state, 100, |_| false, |_| false).result,
+        handle_loco_request_message(
+            &mut manager,
+            get_state,
+            100,
+            Some(TrackPowerGeneration::new(1)),
+            |_| false,
+            |_| false
+        )
+        .result,
         LocoRequestResult::NotFound
     );
 }
@@ -195,7 +218,15 @@ fn lease_reset_refused_by_the_authority_leaves_the_scheduler_untouched() {
     };
 
     assert_eq!(
-        handle_loco_request_message(&mut manager, message, 100, |_| false, |_| true).result,
+        handle_loco_request_message(
+            &mut manager,
+            message,
+            100,
+            Some(TrackPowerGeneration::new(1)),
+            |_| false,
+            |_| true
+        )
+        .result,
         LocoRequestResult::Rejected
     );
     assert!(!manager.accepts_lease(permit()));
@@ -222,7 +253,15 @@ fn reset_barrier_stops_motion_and_clears_pending_pom() {
     };
 
     assert_eq!(
-        handle_loco_request_message(&mut manager, message, 100, |_| true, |_| true).result,
+        handle_loco_request_message(
+            &mut manager,
+            message,
+            100,
+            Some(TrackPowerGeneration::new(1)),
+            |_| true,
+            |_| true
+        )
+        .result,
         LocoRequestResult::LeaseReset(permit.epoch())
     );
     assert!(manager.loco_snapshot(addr(3)).unwrap().speed.is_zero());
@@ -2439,4 +2478,130 @@ fn filler_turns_rotate_among_the_stopped_slots() {
             "stopped loco {value} got {count}"
         );
     }
+}
+
+#[test]
+fn roco_function_takeover_preserves_motion_and_disconnect_stops_only_old_owners_loco() {
+    use crate::application::z21_sessions::{CLIENT_TIMEOUT_MS, Clients, LocoOwners};
+
+    let mut clients = Clients::new();
+    let a = clients.observe(1, 1, 0).unwrap();
+    let b = clients.observe(2, 2, 1).unwrap();
+    let mut owners = LocoOwners::new();
+    let mut manager = SlotManager::new();
+    let speed = ls(8, SpeedFormat::Speed128);
+
+    for n in [4, 6] {
+        let request = LocoRequest::SetSpeed {
+            address: addr(n),
+            speed,
+            direction: Direction::Forward,
+        };
+        assert!(owners.observe(request, Some(a), manager.handle_loco_request(request)));
+    }
+    let function = FunctionIndex::new(0).unwrap();
+    let request = LocoRequest::SetFunction {
+        address: addr(4),
+        function,
+        change: FunctionChange::Enable,
+    };
+    let result = manager.handle_loco_request(request);
+    assert!(matches!(result, LocoRequestResult::Updated(snapshot)
+        if snapshot.speed == speed && snapshot.direction == Direction::Forward
+        && snapshot.functions.is_enabled(function)));
+    assert!(owners.observe(request, Some(b), result));
+
+    assert!(clients.expire(CLIENT_TIMEOUT_MS));
+    let orphan = owners.first_orphan(|id| clients.is_live(id)).unwrap();
+    assert_eq!(orphan, addr(6));
+    let stop = LocoRequest::EmergencyStop { address: orphan };
+    assert!(
+        matches!(manager.handle_loco_request(stop), LocoRequestResult::Updated(snapshot)
+        if snapshot.speed.is_zero())
+    );
+    owners.forget(orphan);
+    assert_eq!(owners.first_orphan(|id| clients.is_live(id)), None);
+    assert!(
+        matches!(manager.handle_loco_request(LocoRequest::GetState { address: addr(4) }),
+        LocoRequestResult::Found(snapshot) if snapshot.speed == speed)
+    );
+}
+
+#[test]
+fn expired_scheduler_emergency_stop_requires_network_fail_safe() {
+    use crate::application::z21_sessions::{Clients, LocoOwners};
+    let mut clients = Clients::new();
+    let owner = clients.observe(1, 2000, 0).unwrap();
+    let mut owners = LocoOwners::new();
+    let mut manager = SlotManager::new();
+    let drive = LocoRequest::SetSpeed {
+        address: addr(4),
+        speed: ls(8, SpeedFormat::Speed128),
+        direction: Direction::Forward,
+    };
+    assert!(owners.observe(drive, Some(owner), manager.handle_loco_request(drive)));
+    let stop = LocoRequest::EmergencyStop { address: addr(4) };
+    let reply = handle_loco_request_message(
+        &mut manager,
+        LocoRequestMessage {
+            request_id: LocoRequestId::new(1),
+            request: SchedulerRequest::Loco {
+                request: stop,
+                permit: None,
+                power_generation: None,
+            },
+            deadline: LocoRequestDeadline::from_ticks(100),
+        },
+        100,
+        None,
+        |_| false,
+        |_| false,
+    );
+    assert_eq!(reply.result, LocoRequestResult::Expired);
+    assert!(!manager.loco_snapshot(addr(4)).unwrap().speed.is_zero());
+    assert!(!owners.observe(stop, None, reply.result));
+}
+
+#[test]
+fn old_power_generation_drive_cannot_restart_a_locomotive_after_go() {
+    let permit = permit();
+    let mut manager = SlotManager::new();
+    manager.reset_for_lease(permit);
+    let drive = LocoRequest::SetSpeed {
+        address: addr(4),
+        speed: ls(8, SpeedFormat::Speed128),
+        direction: Direction::Forward,
+    };
+    let mut message = loco_message(drive, Some(permit));
+    // The old command must not be accepted while off or in the next powered interval.
+    for current in [None, Some(TrackPowerGeneration::new(2))] {
+        assert_eq!(
+            handle_loco_request_message(&mut manager, message, 100, current, |_| true, |_| true,)
+                .result,
+            LocoRequestResult::Rejected
+        );
+    }
+    assert!(manager.is_empty());
+    message.request = SchedulerRequest::Loco {
+        request: drive,
+        permit: Some(permit),
+        power_generation: Some(TrackPowerGeneration::new(2)),
+    };
+    assert!(matches!(
+        handle_loco_request_message(
+            &mut manager,
+            message,
+            100,
+            Some(TrackPowerGeneration::new(2)),
+            |_| true,
+            |_| true,
+        )
+        .result,
+        LocoRequestResult::Inserted(_)
+    ));
+    // Safety commands still apply with no power or permit.
+    let stop = loco_message(LocoRequest::EmergencyStop { address: addr(4) }, None);
+    assert!(matches!(handle_loco_request_message(
+        &mut manager, stop, 100, None, |_| false, |_| false,
+    ).result, LocoRequestResult::Updated(snapshot) if snapshot.speed.is_zero()));
 }

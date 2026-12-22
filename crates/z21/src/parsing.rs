@@ -83,7 +83,9 @@ pub fn parse_frame(buf: &[u8]) -> Result<Z21Command, ParseError> {
             if frame.len() < 8 {
                 return Err(ParseError::FrameTooShort);
             }
-            Ok(Z21Command::SetBroadcastFlags)
+            Ok(Z21Command::SetBroadcastFlags {
+                flags: u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]),
+            })
         }
         HEADER_XBUS => parse_xbus(&frame[4..]),
         _ => Ok(Z21Command::Unknown),
@@ -206,6 +208,11 @@ fn parse_set_loco_drive_command(payload: &[u8], db0: u8) -> Result<Z21Command, P
         Direction::Reverse
     };
     let raw_speed = speed_byte & 0x7F;
+    // Z21 §4.2 encodes emergency stop in the drive command as well as
+    // through LAN_X_SET_LOCO_E_STOP. Preserve the safety command identity.
+    if raw_speed == 1 || (db0 == DB0_LOCO_SPEED28 && raw_speed == 0x11) {
+        return Ok(Z21Command::SetLocoEstop { address: addr });
+    }
     let speed = if db0 == DB0_LOCO_SPEED28 {
         LogicalSpeed::new(z21_wire_to_logical(raw_speed), SpeedFormat::Speed28)
     } else {

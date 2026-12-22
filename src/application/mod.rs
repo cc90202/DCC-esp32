@@ -12,6 +12,8 @@ pub(crate) mod pom;
 mod status;
 #[cfg(any(test, target_arch = "riscv32"))]
 pub(crate) mod track_control;
+#[cfg(any(test, target_arch = "riscv32"))]
+pub(crate) mod z21_sessions;
 
 pub use crate::authority::{LeaseEpoch, LeasePermit};
 pub use status::StatusModel;

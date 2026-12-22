@@ -187,6 +187,8 @@ pub enum SchedulerRequest {
     Loco {
         request: LocoRequest,
         permit: Option<LeasePermit>,
+        /// The powered interval in which the request was observed.
+        power_generation: Option<crate::authority::TrackPowerGeneration>,
     },
     ResetForLease {
         permit: LeasePermit,
@@ -235,6 +237,7 @@ pub enum SchedulerCommand {
     ProgramOnMain {
         request_id: PomRequestId,
         permit: LeasePermit,
+        power_generation: crate::authority::TrackPowerGeneration,
         packet: DccPacket,
     },
     CloseProgramOnMain {

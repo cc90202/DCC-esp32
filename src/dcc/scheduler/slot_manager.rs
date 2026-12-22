@@ -597,6 +597,7 @@ impl SlotManager {
                 request_id,
                 permit,
                 packet,
+                ..
             } => {
                 self.accepts_lease(permit)
                     && self.program_on_main_authorized(request_id, permit, packet)

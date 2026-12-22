@@ -316,6 +316,7 @@ fn run_scenario(scenario: Scenario) -> DccPacket {
                 manager.apply_command(SchedulerCommand::ProgramOnMain {
                     request_id: PomRequestId::new(1),
                     permit,
+                    power_generation: crate::authority::TrackPowerGeneration::new(1),
                     packet,
                 }),
                 "POM packet was not queued"

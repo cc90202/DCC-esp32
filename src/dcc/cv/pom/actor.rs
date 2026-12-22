@@ -59,6 +59,7 @@ enum PomAttemptOutcome {
     Response(PomResponse),
     TxTimeout,
     ResponseTimeout,
+    Revoked,
 }
 
 async fn run_pom_attempt(
@@ -77,7 +78,9 @@ async fn run_pom_attempt(
         PomOp::Read => POM_READ_PACKET_REPETITIONS,
         PomOp::Write(_) => 2,
     };
-    enqueue_pom_burst(scheduler_sender, request, packet, repetitions).await;
+    if !enqueue_pom_burst(scheduler_sender, request, packet, repetitions).await {
+        return PomAttemptOutcome::Revoked;
+    }
 
     // Ignore the first matching cutout: it can still contain a delayed answer
     // to the previous request for the same decoder.
@@ -122,7 +125,9 @@ async fn run_pom_attempt(
             return PomAttemptOutcome::ResponseTimeout;
         }
         drain_channel(*tx_started_receiver);
-        enqueue_pom_burst(scheduler_sender, request, packet, repetitions).await;
+        if !enqueue_pom_burst(scheduler_sender, request, packet, repetitions).await {
+            return PomAttemptOutcome::Revoked;
+        }
     }
 }
 
@@ -131,16 +136,21 @@ async fn enqueue_pom_burst(
     request: PomRequest,
     packet: DccPacket,
     repetitions: u8,
-) {
+) -> bool {
     for _ in 0..repetitions {
+        if crate::track_output::power_generation() != Some(request.power_generation) {
+            return false;
+        }
         scheduler_sender
             .send(SchedulerCommand::ProgramOnMain {
                 request_id: request.request_id,
                 permit: request.permit,
+                power_generation: request.power_generation,
                 packet,
             })
             .await;
     }
+    true
 }
 
 /// Runs one POM transaction at a time and correlates its RailCom response.
@@ -155,7 +165,9 @@ pub async fn pom_actor_task(
     loop {
         let request = request_receiver.receive().await;
         let request_id = request.request_id;
-        if !crate::track_authority::accepts(request.permit) {
+        if !crate::track_authority::accepts(request.permit)
+            || crate::track_output::power_generation() != Some(request.power_generation)
+        {
             response_sender.send(PomResponse::Nack { request_id }).await;
             continue;
         }
@@ -168,6 +180,7 @@ pub async fn pom_actor_task(
         .await
         {
             PomAttemptOutcome::Response(response) => response,
+            PomAttemptOutcome::Revoked => PomResponse::Nack { request_id },
             PomAttemptOutcome::TxTimeout => {
                 POM.tx_start_timeout_count.fetch_add(1, Ordering::Relaxed);
                 defmt::warn!("POM request timed out before tx-start");

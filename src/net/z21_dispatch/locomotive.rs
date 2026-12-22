@@ -6,15 +6,19 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::info;
 use defmt::warn;
 
+use crate::application::loco_projection::projected_slot_index;
 use crate::application::locomotive::{
     LocoCommandFailure, LocoCommandOutcome, LocoLookupIssue, LocoRequestError,
     prepare_drive_request, prepare_function_request, resolve_loco_command, resolve_loco_lookup,
 };
 use crate::application::{LocoSlots, LocoState};
-use crate::dcc::{DccAddress, Direction, FunctionChange, FunctionIndex, LocoRequest, LogicalSpeed};
+use crate::dcc::{
+    DccAddress, Direction, FunctionChange, FunctionIndex, LocoRequest, LocoRequestResult,
+    LogicalSpeed,
+};
 use crate::macros::bench_diag;
 use crate::net::loco_client::request_loco;
-use crate::net::z21_context::Z21Ctx;
+use crate::net::z21_context::{LocoMutation, Z21Ctx};
 use z21::{self as z21_proto, FunctionAction};
 
 use crate::net::reply::encoded_len;
@@ -61,6 +65,7 @@ pub(super) async fn get_info(
         ctx.loco.request_sender,
         ctx.loco.response_receiver,
         ctx.loco.next_request_id,
+        None,
         None,
         LocoRequest::GetState { address },
     )
@@ -118,14 +123,20 @@ pub(super) async fn set_drive(
         speed,
         direction,
     } = command;
-    let request =
-        match prepare_drive_request(ctx.status_model.track_power_on(), address, speed, direction) {
-            Ok(request) => request,
-            Err(error) => {
-                report_request_error(ctx, address, "drive", error);
-                return 0;
-            }
-        };
+    let request = match prepare_drive_request(
+        ctx.status_model.track_power_on()
+            && ctx.observed_power.is_some()
+            && ctx.observed_power == crate::track_output::power_generation(),
+        address,
+        speed,
+        direction,
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            report_request_error(ctx, address, "drive", error);
+            return 0;
+        }
+    };
 
     let outcome = apply_requested_change(loco_slots, ctx, request, "drive").await;
     bench_diag! {
@@ -156,7 +167,9 @@ pub(super) async fn set_function(
         FunctionAction::Toggle => FunctionChange::Toggle,
     };
     let request = match prepare_function_request(
-        ctx.status_model.track_power_on(),
+        ctx.status_model.track_power_on()
+            && ctx.observed_power.is_some()
+            && ctx.observed_power == crate::track_output::power_generation(),
         address,
         function,
         change,
@@ -235,15 +248,26 @@ async fn apply_requested_change(
         ctx.loco.response_receiver,
         ctx.loco.next_request_id,
         permit,
+        ctx.observed_power,
         request,
     )
     .await;
 
-    let outcome = resolve_loco_command(
-        loco_slots,
-        address,
-        response.map(|response| response.result),
-    );
+    let result = response.map(|reply| reply.result);
+    let removed_address = match result {
+        Some(LocoRequestResult::Replaced { removed, .. }) => Some(removed),
+        Some(LocoRequestResult::NotFound) => Some(address),
+        _ => None,
+    };
+    let removed = removed_address
+        .and_then(|removed| projected_slot_index(loco_slots, removed))
+        .and_then(|index| loco_slots[index]);
+    ctx.mutation.set(Some(LocoMutation {
+        request,
+        result,
+        removed,
+    }));
+    let outcome = resolve_loco_command(loco_slots, address, result);
     match outcome {
         LocoCommandOutcome::Applied(_) => outcome,
         LocoCommandOutcome::Rejected(failure) => {

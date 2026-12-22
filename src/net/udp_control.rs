@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{IpEndpoint, Stack};
+use embassy_net::{IpAddress, IpEndpoint, Stack};
 use embassy_time::{Duration, with_timeout};
 use static_cell::StaticCell;
 
@@ -23,13 +23,15 @@ use crate::application::pom::{PomCompletion, PomOutcome};
 use crate::application::track_control::{
     StatusBroadcast, StatusBroadcastPlan, TrackStatus, plan_resync_broadcast, plan_status_broadcast,
 };
-use crate::authority::policy::{LeaseRequest, LeaseVerdict, lease_verdict};
+use crate::application::z21_sessions::{Clients, LocoOwners};
+use crate::authority::policy::{LeaseActivity, LeaseRequest, LeaseVerdict, lease_verdict};
 use crate::dcc::cv::channels::{PomRequestSender, PomResponseReceiver};
 use crate::dcc::scheduler::channels::{LocoRequestSender, LocoResponseReceiver};
 use crate::dcc::{LOCO_SLOT_CAPACITY, PomResponse};
 use crate::macros::bench_diag;
-use crate::net::client_watchdog::{LeaseRequestSender, LeaseResponseReceiver, LeaseTripReceiver};
-use crate::net::loco_client::reset_for_lease;
+use crate::net::client_watchdog::{
+    ConnectedClients, LeaseRequestSender, LeaseResponseReceiver, LeaseTripReceiver,
+};
 use crate::net::pom_client::{encode_delivery, release_target, response_outcome, start_request};
 use crate::net::z21_context::{LocoChannels, Z21Ctx, Z21PomSession};
 use crate::net::z21_dispatch::{
@@ -41,12 +43,18 @@ use crate::system_status::channels::{
 };
 use crate::system_status::{BootReadyEvent, announce_ready};
 use dcc_provisioning::WifiCredentials;
-use z21 as z21_proto;
+use z21::{self as z21_proto, Z21Command};
 #[cfg(feature = "bench-diag")]
 use z21::{HEADER_SYSTEMSTATE_GETDATA, HEADER_XBUS};
 
 use super::reply::{encoded_len, send_reply};
 use super::wifi::{NetInitError, start_network_stack};
+
+mod clients;
+use clients::{
+    expire_clients, fail_safe_stop, flush_loco_changes, observe_interests,
+    reconcile_after_power_on, record_mutation, settle_departures, synchronize_lease,
+};
 
 const Z21_PORT: u16 = 21105;
 const MAX_FRAMES_PER_DATAGRAM: usize = 8;
@@ -109,7 +117,9 @@ struct Z21LoopIo {
 
 struct Z21LoopState {
     loco_slots: LocoSlots,
-    lease_owner: Option<IpEndpoint>,
+    clients: Clients<IpAddress, IpEndpoint>,
+    owners: LocoOwners,
+    reconciled_power: Option<crate::authority::TrackPowerGeneration>,
     status_model: StatusModel,
     pom_session: Z21PomSession,
     next_loco_request_id: Cell<u32>,
@@ -119,7 +129,9 @@ impl Z21LoopState {
     fn new() -> Self {
         Self {
             loco_slots: [None; LOCO_SLOT_CAPACITY],
-            lease_owner: None,
+            clients: Clients::new(),
+            owners: LocoOwners::new(),
+            reconciled_power: None,
             status_model: StatusModel::new(),
             pom_session: Z21PomSession::new(),
             next_loco_request_id: Cell::new(1),
@@ -178,6 +190,7 @@ async fn handle_udp_datagram(
     io: &Z21LoopIo,
 ) {
     let observed_at_ms = crate::clock::now_ms();
+    let observed_power = crate::track_output::power_generation();
     log_datagram(datagram, endpoint);
 
     for (frame_index, boundary) in z21_proto::iter_frames(datagram).enumerate() {
@@ -201,73 +214,126 @@ async fn handle_udp_datagram(
                 continue;
             }
         };
-        let authorization = authorize_command(
-            classify_lease_activity(command),
+        if !handle_frame(
+            socket,
+            frame,
+            command,
             endpoint,
             observed_at_ms,
-            &io.lease_request_sender,
-            &io.lease_response_receiver,
-        )
-        .await;
-        let lease_permit = match authorization {
-            LeaseVerdict::ExecuteWithoutLeaseUpdate => None,
-            LeaseVerdict::ExecuteForOwner { permit } => {
-                state.lease_owner = Some(endpoint);
-                permit
-            }
-            LeaseVerdict::Reject => {
-                warn!("Z21 command rejected by controller lease");
-                continue;
-            }
-            LeaseVerdict::Trip => {
-                state.lease_owner = None;
-                warn!("Z21 command rejected by controller lease");
-                continue;
-            }
-        };
-        // The registry decides, not a cached epoch: the OTA interlock invalidates
-        // it without notifying this task, so a still-held lease can be unaccepted.
-        if let Some(permit) = lease_permit
-            && !crate::track_authority::accepts(permit)
-            && !reset_for_lease(
-                &io.loco_request_sender,
-                &io.loco_response_receiver,
-                &state.next_loco_request_id,
-                permit,
-            )
-            .await
-        {
-            warn!("Z21 command rejected: controller lease synchronization failed");
-            continue;
-        }
-        let ctx = Z21Ctx {
-            endpoint,
-            status_model: &state.status_model,
-            lease_permit,
-            fault_sender: &io.fault_sender,
-            loco: LocoChannels {
-                request_sender: &io.loco_request_sender,
-                response_receiver: &io.loco_response_receiver,
-                next_request_id: &state.next_loco_request_id,
-            },
-            pom_request_sender: &io.pom_request_sender,
-        };
-        let response_len = handle_command(
-            command,
-            frame,
-            &mut state.loco_slots,
-            &mut state.pom_session,
+            observed_power,
             send_buf,
-            &ctx,
+            state,
+            io,
         )
-        .await;
-        if send_reply(socket, send_buf, response_len, endpoint)
-            .await
-            .is_err()
+        .await
         {
-            warn!("Z21 UDP send failed");
+            break;
         }
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parsed frame and its loop dependencies"
+)]
+async fn handle_frame(
+    socket: &UdpSocket<'_>,
+    frame: &[u8],
+    command: Z21Command,
+    endpoint: IpEndpoint,
+    observed_at_ms: u64,
+    observed_power: Option<crate::authority::TrackPowerGeneration>,
+    send_buf: &mut [u8],
+    state: &mut Z21LoopState,
+    io: &Z21LoopIo,
+) -> bool {
+    super::client_watchdog::report_network_progress();
+    let classification = classify_lease_activity(command);
+    if !matches!(classification, LeaseClassification::SafetyCommand)
+        && !expire_clients(state, io).await
+    {
+        return false;
+    }
+    let session = match classification {
+        LeaseClassification::Activity(LeaseActivity::Logoff) => {
+            if state.clients.logoff(endpoint.addr) {
+                return settle_departures(state, io).await;
+            }
+            return true;
+        }
+        LeaseClassification::Activity(_) => {
+            let Some(session) = state
+                .clients
+                .observe(endpoint.addr, endpoint, observed_at_ms)
+            else {
+                return true;
+            };
+            Some(session)
+        }
+        LeaseClassification::SafetyCommand => {
+            state.clients.update_endpoint(endpoint.addr, endpoint)
+        }
+        LeaseClassification::None => None,
+    };
+    let authorization = authorize_command(
+        classification,
+        observed_at_ms,
+        &io.lease_request_sender,
+        &io.lease_response_receiver,
+    )
+    .await;
+    let lease_permit = match authorization {
+        LeaseVerdict::ExecuteWithoutLeaseUpdate => None,
+        LeaseVerdict::ExecuteForOwner { permit } => permit,
+        LeaseVerdict::Reject | LeaseVerdict::Trip => return true,
+    };
+    if !synchronize_lease(lease_permit, state, io).await {
+        return false;
+    }
+    if matches!(
+        classification,
+        LeaseClassification::Activity(LeaseActivity::Acquire)
+    ) && !reconcile_after_power_on(state, io).await
+    {
+        return false;
+    }
+    observe_interests(command, session, state);
+    let ctx = Z21Ctx {
+        endpoint,
+        session,
+        observed_power,
+        mutation: Cell::new(None),
+        status_model: &state.status_model,
+        lease_permit,
+        fault_sender: &io.fault_sender,
+        loco: LocoChannels {
+            request_sender: &io.loco_request_sender,
+            response_receiver: &io.loco_response_receiver,
+            next_request_id: &state.next_loco_request_id,
+        },
+        pom_request_sender: &io.pom_request_sender,
+    };
+    let response_len = handle_command(
+        command,
+        frame,
+        &mut state.loco_slots,
+        &mut state.pom_session,
+        send_buf,
+        &ctx,
+    )
+    .await;
+    let result = ctx.mutation.get();
+    if !record_mutation(session, result, state) {
+        fail_safe_stop(state, io).await;
+        return false;
+    }
+    if send_reply(socket, send_buf, response_len, endpoint)
+        .await
+        .is_err()
+    {
+        warn!("Z21 UDP send failed");
+    }
+    true
 }
 
 async fn send_unknown_command_response(
@@ -292,7 +358,7 @@ async fn broadcast_status(
 ) {
     state.status_model.apply(event);
     let status = TrackStatus::from_model(state.status_model);
-    send_to_owner(
+    send_to_clients(
         socket,
         plan_status_broadcast(event, status),
         send_buf,
@@ -301,16 +367,13 @@ async fn broadcast_status(
     .await;
 }
 
-/// Sends the frames of `plan` to the lease owner, if there is one.
-async fn send_to_owner(
+/// Sends safety status to all clients and system telemetry to interested clients.
+async fn send_to_clients(
     socket: &UdpSocket<'_>,
     plan: StatusBroadcastPlan,
     send_buf: &mut [u8],
     state: &Z21LoopState,
 ) {
-    let Some(endpoint) = state.lease_owner else {
-        return;
-    };
     for message in plan.messages.into_iter().flatten() {
         let response_len = match message {
             StatusBroadcast::TrackPower(enabled) => {
@@ -321,12 +384,17 @@ async fn send_to_owner(
             }
             StatusBroadcast::SystemState(status) => encode_system_state(status, send_buf),
         };
-        if send_reply(socket, send_buf, response_len, endpoint)
-            .await
-            .is_err()
-        {
-            STATUS_BROADCAST_SEND_FAILURE_COUNT.fetch_add(1, Ordering::Relaxed);
-            warn!("Z21 status broadcast send failed");
+        for client in state.clients.iter() {
+            if matches!(message, StatusBroadcast::SystemState(_)) && !client.interests.system_state
+            {
+                continue;
+            }
+            if send_reply(socket, send_buf, response_len, client.endpoint)
+                .await
+                .is_err()
+            {
+                STATUS_BROADCAST_SEND_FAILURE_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -353,9 +421,9 @@ async fn resync_status_if_overflowed(
         state.status_model.sync_safety_state(safety);
     }
     info!("Z21 status rebuilt after dropped status events");
-    // The dropped events never reached the lease owner: tell it what changed.
+    // The dropped events never reached the clients: tell them what changed.
     let after = TrackStatus::from_model(state.status_model);
-    send_to_owner(
+    send_to_clients(
         socket,
         plan_resync_broadcast(before, after),
         send_buf,
@@ -393,7 +461,13 @@ async fn settle_pom(
             response_receiver: &io.loco_response_receiver,
             next_request_id: &state.next_loco_request_id,
         };
-        if let Some(delivery) = completion.delivery {
+        if let Some(mut delivery) = completion.delivery {
+            if !delivery
+                .job
+                .is_current_power(crate::track_output::power_generation())
+            {
+                delivery.outcome = PomOutcome::Refused;
+            }
             let response_len = encode_delivery(delivery, send_buf);
             if send_reply(socket, send_buf, response_len, delivery.reply)
                 .await
@@ -410,7 +484,16 @@ async fn settle_pom(
         };
         // A queued request was admitted when it arrived; the track may have
         // stopped, or the lease changed, while it waited.
-        if !state.status_model.pom_allowed() || !crate::track_authority::accepts(start.job.permit) {
+        if !state.status_model.pom_allowed()
+            || !start
+                .job
+                .is_current_power(crate::track_output::power_generation())
+            || !crate::track_authority::accepts(start.job.permit)
+            || !state
+                .pom_session
+                .active_client()
+                .is_some_and(|id| state.clients.is_live(id))
+        {
             completion = state
                 .pom_session
                 .complete(start.request_id, PomOutcome::Refused);
@@ -436,10 +519,12 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
         use embassy_futures::select::{Either4, select4};
 
         crate::liveness::beat(crate::liveness::Task::Net);
+        super::client_watchdog::report_network_progress();
+        if !expire_clients(&mut state, &io).await {
+            continue;
+        }
         resync_status_if_overflowed(&socket, &mut send_buf, &io, &mut state).await;
-        // A buffered response is taken before the deadline check: the select
-        // below polls the socket first, so it could otherwise stay unread
-        // while its request expires.
+        // Take buffered POM replies before checking their deadline.
         if let Ok(response) = io.pom_response_receiver.try_receive() {
             settle_pom_response(&socket, response, &mut send_buf, &mut state, &io).await;
         }
@@ -447,13 +532,27 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
         // a POM deadline is noticed.
         let expired = state.pom_session.expire(crate::clock::now_ms());
         settle_pom(&socket, expired, &mut send_buf, &mut state, &io).await;
+        if let Ok(event) = io.net_status.try_receive() {
+            broadcast_status(&socket, event, &mut send_buf, &mut state).await;
+        }
+        if !reconcile_after_power_on(&mut state, &io).await {
+            continue;
+        }
+        flush_loco_changes(&socket, &mut send_buf, &mut state).await;
+        let wait = if crate::track_output::is_track_enabled()
+            && state.clients.iter().any(|client| client.has_pending())
+        {
+            Duration::from_millis(10)
+        } else {
+            Z21_BEAT_PERIOD
+        };
         let Ok(event) = with_timeout(
-            Z21_BEAT_PERIOD,
+            wait,
             select4(
-                socket.recv_from(&mut recv_buf),
                 io.net_status.receive(),
                 io.lease_trip_receiver.receive(),
                 io.pom_response_receiver.receive(),
+                socket.recv_from(&mut recv_buf),
             ),
         )
         .await
@@ -461,7 +560,7 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
             continue;
         };
         match event {
-            Either4::First(Ok((len, metadata))) => {
+            Either4::Fourth(Ok((len, metadata))) => {
                 handle_udp_datagram(
                     &socket,
                     &recv_buf[..len],
@@ -472,34 +571,28 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
                 )
                 .await;
             }
-            Either4::First(Err(_error)) => {
+            Either4::Fourth(Err(_error)) => {
                 UDP_RECEIVE_FAILURE_COUNT.fetch_add(1, Ordering::Relaxed);
                 warn!("Z21 UDP receive failed");
             }
-            Either4::Second(event) => {
+            Either4::First(event) => {
                 broadcast_status(&socket, event, &mut send_buf, &mut state).await;
             }
-            Either4::Third(trip) => {
-                let owner_endpoint = state.lease_owner.filter(|owner| owner.addr == trip.client);
-                if owner_endpoint.is_some() {
-                    state.lease_owner = None;
-                }
-                // The trip cuts the bridge, so the tripped owner is told the
-                // track is off; the status event that follows no longer
-                // reaches it.
-                let response_len =
-                    encoded_len(z21_proto::encode_bc_track_power(false, &mut send_buf));
-                if let Some(endpoint) = owner_endpoint
-                    && send_reply(&socket, &send_buf, response_len, endpoint)
+            Either4::Second(_trip) => {
+                // A notification may be delayed behind a new lease. Derive
+                // the broadcast from the current physical output.
+                let on = crate::track_output::is_track_enabled();
+                let response_len = encoded_len(z21_proto::encode_bc_track_power(on, &mut send_buf));
+                for client in state.clients.iter() {
+                    if send_reply(&socket, &send_buf, response_len, client.endpoint)
                         .await
                         .is_err()
-                {
-                    STATUS_BROADCAST_SEND_FAILURE_COUNT.fetch_add(1, Ordering::Relaxed);
-                    warn!("Z21 track-off broadcast send failed after controller lease trip");
+                    {
+                        STATUS_BROADCAST_SEND_FAILURE_COUNT.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-                info!("Controller lease tripped: track output disabled");
             }
-            Either4::Fourth(response) => {
+            Either4::Third(response) => {
                 settle_pom_response(&socket, response, &mut send_buf, &mut state, &io).await;
             }
         }
@@ -563,7 +656,6 @@ pub(crate) async fn net_task(
 
 async fn authorize_command(
     classification: LeaseClassification,
-    endpoint: IpEndpoint,
     observed_at_ms: u64,
     request_sender: &LeaseRequestSender,
     response_receiver: &LeaseResponseReceiver,
@@ -573,10 +665,7 @@ async fn authorize_command(
     };
     request_sender
         .send(LeaseRequest {
-            // Mobile Z21 clients commonly rotate their UDP source port. The
-            // controller lease is tied to the host address; the latest full
-            // endpoint is retained separately for replies and broadcasts.
-            client: endpoint.addr,
+            client: ConnectedClients,
             activity,
             observed_at_ms,
         })

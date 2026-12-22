@@ -14,6 +14,8 @@ pub(crate) enum LeaseActivity {
     Acquire,
     /// A valid non-mutating command only refreshes the current owner.
     KeepAlive,
+    /// Remove a departed client from the shared deadline without extending it.
+    LimitDeadline,
     /// The owner deliberately closes its session.
     Logoff,
 }
@@ -38,6 +40,7 @@ pub(crate) enum LeaseRejection {
 pub(crate) enum TripReason {
     Timeout,
     OwnerLogoff,
+    NetworkStalled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +119,9 @@ impl<Client: Copy + Eq> ClientSafetyPolicy<Client> {
             LeaseActivity::KeepAlive => {
                 self.keep_alive(request.client, request.observed_at_ms, now_ms)
             }
+            LeaseActivity::LimitDeadline => {
+                self.limit_deadline(request.client, request.observed_at_ms)
+            }
             LeaseActivity::Logoff => match self.active {
                 Some(active) if active.client == request.client => {
                     self.active = None;
@@ -144,6 +150,60 @@ impl<Client: Copy + Eq> ClientSafetyPolicy<Client> {
             client,
             reason: TripReason::Timeout,
         })
+    }
+
+    /// The independent watchdog also bounds a stalled network task while a
+    /// control lease exists. No network heartbeat can prolong the lease.
+    #[must_use]
+    pub(crate) fn supervised_deadline_ms(
+        self,
+        progress_at_ms: u64,
+        progress_timeout_ms: u64,
+    ) -> Option<u64> {
+        self.next_deadline_ms()
+            .map(|deadline| deadline.min(progress_at_ms.saturating_add(progress_timeout_ms)))
+    }
+
+    pub(crate) fn on_supervised_timer(
+        &mut self,
+        now_ms: u64,
+        progress_at_ms: u64,
+        progress_timeout_ms: u64,
+    ) -> Option<LeaseDecision<Client>> {
+        if let Some(trip) = self.on_timer(now_ms) {
+            return Some(trip);
+        }
+        self.on_progress_timeout(now_ms, progress_at_ms, progress_timeout_ms)
+    }
+
+    pub(crate) fn on_progress_timeout(
+        &mut self,
+        now_ms: u64,
+        progress_at_ms: u64,
+        progress_timeout_ms: u64,
+    ) -> Option<LeaseDecision<Client>> {
+        if now_ms >= progress_at_ms.saturating_add(progress_timeout_ms) {
+            return self.active.take().map(|active| LeaseDecision::Trip {
+                client: active.client,
+                reason: TripReason::NetworkStalled,
+            });
+        }
+        None
+    }
+
+    fn limit_deadline(&mut self, client: Client, observed_at_ms: u64) -> LeaseDecision<Client> {
+        let Some(active) = &mut self.active else {
+            return LeaseDecision::Rejected(LeaseRejection::NoActiveLease);
+        };
+        if active.client != client {
+            return LeaseDecision::Rejected(LeaseRejection::OwnedByAnotherClient);
+        }
+        let deadline = active
+            .permit
+            .expires_at_ms()
+            .min(observed_at_ms.saturating_add(self.timeout_ms));
+        active.permit = active.permit.with_expiry(deadline);
+        LeaseDecision::Maintained(active.permit)
     }
 
     fn acquire(
@@ -273,6 +333,104 @@ mod tests {
     use super::*;
 
     const TIMEOUT_MS: u64 = 30_000;
+
+    #[test]
+    fn partial_logoff_reduces_shared_lease_deadline_without_renewing_epoch() {
+        let mut policy = ClientSafetyPolicy::new(70_000);
+        let LeaseDecision::Acquired(first) = policy.handle(
+            LeaseRequest {
+                client: (),
+                activity: LeaseActivity::Acquire,
+                observed_at_ms: 0,
+            },
+            0,
+        ) else {
+            panic!("initial lease")
+        };
+        assert!(matches!(
+            policy.handle(
+                LeaseRequest {
+                    client: (),
+                    activity: LeaseActivity::KeepAlive,
+                    observed_at_ms: 69_000,
+                },
+                69_000
+            ),
+            LeaseDecision::Maintained(_)
+        ));
+        assert_eq!(policy.next_deadline_ms(), Some(139_000));
+        let LeaseDecision::Maintained(limited) = policy.handle(
+            LeaseRequest {
+                client: (),
+                activity: LeaseActivity::LimitDeadline,
+                observed_at_ms: 0,
+            },
+            69_001,
+        ) else {
+            panic!("remaining session deadline")
+        };
+        assert_eq!(limited.epoch(), first.epoch());
+        assert_eq!(policy.next_deadline_ms(), Some(70_000));
+        // A limit is never a renewal, even with a newer observation.
+        assert!(matches!(
+            policy.handle(
+                LeaseRequest {
+                    client: (),
+                    activity: LeaseActivity::LimitDeadline,
+                    observed_at_ms: 69_002,
+                },
+                69_002
+            ),
+            LeaseDecision::Maintained(_)
+        ));
+        assert_eq!(policy.next_deadline_ms(), Some(70_000));
+        assert_eq!(policy.supervised_deadline_ms(69_002, 5_000), Some(70_000));
+        assert_eq!(
+            policy.on_supervised_timer(70_000, 69_002, 5_000),
+            Some(LeaseDecision::Trip {
+                client: (),
+                reason: TripReason::Timeout,
+            })
+        );
+    }
+
+    #[test]
+    fn network_stall_trips_independently_of_client_keepalive_deadline() {
+        let mut policy = ClientSafetyPolicy::new(70_000);
+        assert!(policy.on_supervised_timer(9_000, 0, 5_000).is_none());
+        let LeaseDecision::Acquired(first) = policy.handle(
+            LeaseRequest {
+                client: (),
+                activity: LeaseActivity::Acquire,
+                observed_at_ms: 10_000,
+            },
+            10_000,
+        ) else {
+            panic!("initial lease")
+        };
+        assert_eq!(policy.supervised_deadline_ms(10_000, 5_000), Some(15_000));
+        assert!(policy.on_supervised_timer(15_000, 14_000, 5_000).is_none());
+        assert_eq!(policy.supervised_deadline_ms(14_000, 5_000), Some(19_000));
+        assert!(policy.on_supervised_timer(18_999, 14_000, 5_000).is_none());
+        assert_eq!(
+            policy.on_supervised_timer(19_000, 14_000, 5_000),
+            Some(LeaseDecision::Trip {
+                client: (),
+                reason: TripReason::NetworkStalled,
+            })
+        );
+        let LeaseDecision::Acquired(next) = policy.handle(
+            LeaseRequest {
+                client: (),
+                activity: LeaseActivity::Acquire,
+                observed_at_ms: 19_001,
+            },
+            19_001,
+        ) else {
+            panic!("fresh lease after stall")
+        };
+        assert_ne!(first.epoch(), next.epoch());
+    }
 
     fn request(client: u8, activity: LeaseActivity, observed_at_ms: u64) -> LeaseRequest<u8> {
         LeaseRequest {

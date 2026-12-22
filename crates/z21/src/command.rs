@@ -55,9 +55,11 @@ pub enum Z21Command {
     GetStatus,
     /// Accept a `LAN_SET_BROADCASTFLAGS` subscription request.
     ///
-    /// Broadcast delivery is currently unconditional, so the validated
-    /// payload is intentionally not retained.
-    SetBroadcastFlags,
+    /// Flags are retained independently for each client.
+    SetBroadcastFlags {
+        /// Little-endian broadcast mask decoded from the request.
+        flags: u32,
+    },
     /// `LAN_X_SET_TRACK_POWER_ON`.
     SetTrackPowerOn,
     /// `LAN_X_SET_TRACK_POWER_OFF`.
