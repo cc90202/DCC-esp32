@@ -27,16 +27,19 @@ written in Rust for the ESP32-C6. The [PCB design files](hardware/pcb/) are
 included.
 
 `no_std` Rust firmware for a DCC command station built on the ESP32-C6, using
-`esp-hal`, Embassy async tasks and `esp-radio`. Together with its companion
-hardware it drives up to 12 locomotives at once, controlled from the Roco Z21
-app over a Z21-compatible UDP layer.
+`esp-hal`, Embassy async tasks and `esp-radio`. The firmware supports up to 12
+active locomotive slots and 10 Z21-compatible client hosts over UDP. The Roco
+Z21 app and JMRI configured for a Z21 connection have been tested. Six
+locomotives have been operated simultaneously on the Rev-B hardware. The
+number of locomotives that can run at once depends on their current draw
+and the power stage.
 
 ## What this software does
 
 The track waveform comes out of the RMT peripheral, with packet swaps handled
 inside the interrupt while the preamble is still playing. That keeps the signal
-free of inter-packet gaps and costs under 0.4% of the CPU, which is what makes
-12 simultaneous decoders possible without the signal degrading.
+free of inter-packet gaps and costs under 0.4% of the CPU, leaving time for
+the scheduler to refresh its 12 locomotive slots.
 
 Above that sit the NMRA packet encoder for both locomotive control and service
 mode, a scheduler that keeps every active decoder refreshed with its speed,
@@ -55,6 +58,24 @@ logic is pure and covered by host-side tests; the rest runs on the target.
 The firmware is updated over WiFi by uploading a signed file from the browser.
 If the new version does not work, the station goes back to the previous one
 on its own.
+
+### Z21 multi-client control
+
+Several phones, tablets or PCs can operate different locomotives at the same
+time. Following the Roco takeover model, an accepted speed, direction or
+function command transfers control of that locomotive to the sending client.
+Subscribed clients receive synchronized speed, direction and function updates.
+
+When a client disconnects or times out, its locomotives stop while the other
+clients can continue driving. Disconnecting the last client cuts track power.
+Emergency stop is available to every client.
+
+The Rev-B bench tests with the Z21 app and JMRI PanelPro configured for a Z21
+connection used a [scripted JMRI throttle](tools/jmri_z21_throttle.py) to
+verify bidirectional takeover, independent locomotive control, disconnection
+and STOP/GO. See the
+[multi-client specification](docs/specs/z21-multiclient.md) for the protocol
+behavior and remaining validation scenarios.
 
 ### DCC-A automatic logon (experimental)
 
@@ -224,7 +245,9 @@ Commit messages follow Conventional Commits and are validated with `cocogitto`.
 
 - [ ] Service-mode programming on a separate track. The packet encoder already
       builds the verify and write packets; what is missing is hardware.
-- [ ] Rev-B bench validation of [Z21 multi-client support](docs/specs/z21-multiclient.md)
+- [ ] Remaining [Z21 multi-client bench tests](docs/specs/z21-multiclient.md):
+      multiple phones, unexpected connection loss, maximum load and POM with
+      concurrent controllers.
 - [ ] 3D-printed box for the board
 - [ ] LocoNet integration
 

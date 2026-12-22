@@ -72,6 +72,22 @@ and measurement setup for both builds.
 | STOP, GO and DRIVE in one datagram | The old-generation drive cannot restart a locomotive. A fresh drive after GO works. |
 | 1, 2, 5 and 10 client hosts; 1, 6 and 12 moving locos | Compare CPU, RTT, reply loss, RAM and RMT/RailCom timing. Reject the eleventh client and excess moving addresses. |
 
+### Bench results (Rev-B, 1.2.8 with DCC-A)
+
+The Z21 app and JMRI PanelPro 5.16 configured for the Z21 connection passed
+bidirectional takeover of address 3, F0 synchronization, independent drive of
+addresses 3 and 4, partial disconnect, last-client power cut, and STOP/GO.
+The ordinary PanelPro throttle showed a feedback loop alternating 28 and 128
+speed step commands even with only one client. To reproduce the bench tests,
+close ordinary JMRI throttles and run the [JMRI test throttle](../../tools/jmri_z21_throttle.py)
+from Scripting > Run Script. It uses the Z21 driver and updates its display
+without sending commands on incoming state changes. Select address 3 or 4,
+then choose 128 speed steps. The operator controls track power separately.
+
+The PC capture also showed a zero-speed drive followed by LAN_LOGOFF during
+shutdown. Unexpected link loss, maximum concurrent client load and POM with
+two active hosts remain to be tested on hardware.
+
 Capture actual mobile port, broadcast flags, keepalive and LAN_LOGOFF behavior
 when selecting a loco, switching apps, locking the phone and closing it. The
 first implementation uses explicit logoff immediately and the planned 70 s
