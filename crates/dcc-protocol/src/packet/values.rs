@@ -120,6 +120,10 @@ pub enum LogonCommand {
     Select,
     /// Logon Assign: the decoder confirms with its state.
     Assign,
+    /// SELECT with the ReadBlock subcommand.
+    ReadBlock,
+    /// GET_DATA_START or GET_DATA_CONT.
+    GetData,
 }
 
 /// Validated two-bit RCN-218 automatic-logon group.

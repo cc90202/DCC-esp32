@@ -273,7 +273,11 @@ pub enum LogonAnswer {
     /// A decoder announced itself after a logon enable.
     Announced(DecoderUid),
     /// The selected decoder told the address it wants.
-    WantsAddress(DccAddress),
+    WantsAddress(DccAddress, u8),
+    /// All eight symbols acknowledged SELECT + ReadBlock.
+    BlockAck,
+    /// Payload from both RailCom channels, before block CRC validation.
+    Data(LogonCommand, [u8; 6]),
     /// The decoder confirmed the address it was assigned.
     Confirmed,
     /// The cutout after a logon enable held an answer that cannot be read:

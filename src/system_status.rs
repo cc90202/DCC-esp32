@@ -267,6 +267,19 @@ pub enum DisplayEvent {
     /// A decoder registered on this address well after the track was powered.
     #[cfg(feature = "dcc-a")]
     NewLoco(u16),
+    /// Verified DCC-A metadata for a newly identified locomotive.
+    #[cfg(feature = "dcc-a")]
+    LocoInfo(LocoInfo),
+}
+
+/// Short-lived display summary. At most two pages of four icons.
+#[cfg(feature = "dcc-a")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
+pub struct LocoInfo {
+    pub address: u16,
+    pub name: [u8; 8],
+    pub icons: [Option<(u8, u8)>; 8],
 }
 
 /// Addresses [`LogonStatus`] can list: every decoder of the logon table and

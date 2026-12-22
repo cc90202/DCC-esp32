@@ -65,6 +65,8 @@ fn variant_name(packet: DccPacket) -> &'static str {
         DccPacket::LogonEnable { .. } => "LogonEnable",
         DccPacket::ProbeReadBlock(_) => "ProbeReadBlock",
         DccPacket::GetDataStart(_) => "GetDataStart",
+        DccPacket::ReadBlock { .. } => "ReadBlock",
+        DccPacket::GetData { .. } => "GetData",
         DccPacket::LogonSelect { .. } => "LogonSelect",
         DccPacket::LogonAssign { .. } => "LogonAssign",
         DccPacket::ServiceModeVerifyByte { .. } => "ServiceModeVerifyByte",
@@ -96,6 +98,12 @@ fn every_packet_variant_fits_the_declared_byte_capacity() {
     let all_variants = [
         DccPacket::ProbeReadBlock(1),
         DccPacket::GetDataStart(2),
+        DccPacket::ReadBlock {
+            manufacturer_id: 0xabc,
+            decoder_id: 123,
+            space: 4,
+        },
+        DccPacket::GetData { start: false },
         DccPacket::Idle,
         DccPacket::Reset,
         DccPacket::Speed28 {
@@ -641,4 +649,25 @@ fn compatibility_probe_wire_packets() {
         DccPacket::GetDataStart(1).to_bytes().as_slice(),
         &[0xfe, 0, 0xfe]
     );
+}
+
+#[test]
+fn addressed_block_read_is_distinct_from_the_compatibility_probe() {
+    let select = DccPacket::ReadBlock {
+        manufacturer_id: 0xabc,
+        decoder_id: 0x1234_5678,
+        space: 4,
+    };
+    assert_eq!(
+        select.to_bytes().as_slice(),
+        &[254, 218, 188, 18, 52, 86, 120, 254, 4, 58, 80]
+    );
+    assert_eq!(select.logon_command(), LogonCommand::ReadBlock);
+    assert_eq!(select.probe_id(), None);
+    for (start, bytes) in [(true, [254, 0, 254]), (false, [254, 1, 255])] {
+        let packet = DccPacket::GetData { start };
+        assert_eq!(packet.to_bytes().as_slice(), &bytes);
+        assert_eq!(packet.probe_id(), None);
+        assert_eq!(packet.logon_command(), LogonCommand::GetData);
+    }
 }

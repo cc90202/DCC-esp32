@@ -283,6 +283,8 @@ pub struct RailcomLogonId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
 pub struct RailcomLogonSelect {
+    /// Data spaces advertised for SELECT + GET_DATA in ShortInfo.
+    pub spaces: u8,
     pub address: DccAddress,
 }
 
@@ -301,6 +303,8 @@ pub struct RailcomDecoderState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
 pub enum RailcomLogonResponse {
+    BlockAck,
+    Data(LogonCommand, [u8; 6]),
     DecoderId(RailcomLogonId),
     Select(RailcomLogonSelect),
     DecoderState(RailcomDecoderState),
@@ -550,6 +554,14 @@ pub fn parse_logon_answer(
         });
     }
 
+    if command == LogonCommand::ReadBlock
+        && channel1_raw
+            .iter()
+            .chain(channel2_raw)
+            .all(|&b| matches!(decode_4_of_8(b), DecodedSymbol::Ack))
+    {
+        return Ok(RailcomLogonResponse::BlockAck);
+    }
     let mut useful_bits = 0u64;
     for &byte in channel1_raw.iter().chain(channel2_raw.iter()) {
         match decode_4_of_8(byte) {
@@ -570,6 +582,10 @@ pub fn parse_logon_answer(
     )]
     let id = (useful_bits >> 44) as u8;
     match command {
+        LogonCommand::GetData | LogonCommand::ReadBlock => {
+            let [_, _, a, b, c, d, e, f] = useful_bits.to_be_bytes();
+            Ok(RailcomLogonResponse::Data(command, [a, b, c, d, e, f]))
+        }
         LogonCommand::None => Err(ParseError::UnexpectedLogonAnswer(id)),
         LogonCommand::Enable if id == ID_DECODER_UNIQUE => {
             Ok(RailcomLogonResponse::DecoderId(RailcomLogonId {
@@ -588,7 +604,10 @@ pub fn parse_logon_answer(
             let address_bytes = [bytes[0], bytes[1]];
             let address = dcc_protocol::logon::decode_address(address_bytes)
                 .ok_or(ParseError::InvalidLogonAddress(address_bytes))?;
-            Ok(RailcomLogonResponse::Select(RailcomLogonSelect { address }))
+            Ok(RailcomLogonResponse::Select(RailcomLogonSelect {
+                address,
+                spaces: if bytes[3] & 0x20 != 0 { bytes[4] } else { 0 },
+            }))
         }
         LogonCommand::Assign => {
             let bytes = crc_checked_logon_bytes(useful_bits)?;
@@ -1314,6 +1333,33 @@ mod tests {
     }
 
     #[test]
+    fn read_block_accepts_ack_or_legacy_data_and_keeps_all_six_bytes() {
+        assert_eq!(
+            parse_logon_answer(LogonCommand::ReadBlock, &[ACK_1_CODE; 2], &[ACK_2_CODE; 6]),
+            Ok(RailcomLogonResponse::BlockAck)
+        );
+        assert!(
+            parse_logon_answer(LogonCommand::ReadBlock, &[ACK_1_CODE; 2], &[NACK_CODE; 6]).is_err()
+        );
+        let data = [31, 0x81, 1, 4, 0xd1, 0xff];
+        let raw = encode_bytes_for_test(data);
+        for cmd in [LogonCommand::ReadBlock, LogonCommand::GetData] {
+            assert_eq!(
+                parse_logon_answer(cmd, &raw[..2], &raw[2..]),
+                Ok(RailcomLogonResponse::Data(cmd, data))
+            );
+        }
+        let raw = encode_bytes_for_test(crc_framed_bytes_for_test([0xb8, 4, 28, 0x20, 0x14]));
+        assert!(matches!(
+            parse_logon_answer(LogonCommand::Select, &raw[..2], &raw[2..]),
+            Ok(RailcomLogonResponse::Select(RailcomLogonSelect {
+                spaces: 0x14,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
     fn test_parse_logon_response_select_short_address() {
         // RCN-218 annex D: frame marker 0x80 plus prefix 0x38, then A6..A0.
         let raw = short_info_for_test([0xB8, 4]);
@@ -1323,6 +1369,7 @@ mod tests {
         assert_eq!(
             parsed,
             RailcomLogonResponse::Select(RailcomLogonSelect {
+                spaces: 0,
                 address: DccAddress::new_short(4).unwrap(),
             })
         );
@@ -1337,6 +1384,7 @@ mod tests {
         assert_eq!(
             parse_logon_answer(LogonCommand::Select, &ch1, &ch2),
             Ok(RailcomLogonResponse::Select(RailcomLogonSelect {
+                spaces: 0,
                 address: DccAddress::new_short(3).unwrap(),
             }))
         );
@@ -1366,6 +1414,7 @@ mod tests {
         assert_eq!(
             parsed,
             RailcomLogonResponse::Select(RailcomLogonSelect {
+                spaces: 0,
                 address: DccAddress::new_long(1001).unwrap(),
             })
         );

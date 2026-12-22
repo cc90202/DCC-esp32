@@ -148,6 +148,14 @@ impl SlotManager {
     }
 
     fn take_pending_telemetry_packet(&mut self) -> Option<DccPacket> {
+        // Metadata can span dozens of packets. Leave at least one turn for
+        // motion or refresh between its cutouts. Invitations keep their deadline.
+        let metadata = |p| matches!(p, DccPacket::ReadBlock { .. } | DccPacket::GetData { .. });
+        if self.pending_railcom_telemetry.is_some_and(metadata)
+            && self.last_packet.is_some_and(metadata)
+        {
+            return None;
+        }
         self.pending_railcom_telemetry.take()
     }
 

@@ -300,6 +300,11 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
                     .ok();
             }
         }
+        Some(LogonEvent::Metadata(info)) => {
+            if info.name[0] != 0 || info.icons[0].is_some() {
+                display.try_send(DisplayEvent::LocoInfo(info)).ok();
+            }
+        }
         Some(LogonEvent::Failed { uid, command }) => {
             defmt::warn!("logon: decoder {} gave no answer to {}", uid, command);
         }

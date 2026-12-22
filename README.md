@@ -64,9 +64,12 @@ session. The station discovers compatible decoders over RailCom, asks for
 their preferred addresses and assigns an alternative if an address is
 already in use. The OLED shows the registered addresses.
 
-Automatic retrieval of locomotive names and function icons is still
-[pending](https://github.com/cc90202/DCC-esp32/issues/81). In the Z21 app,
-select the locomotive by address.
+After assignment, the station reads the advertised short name and function
+icons over RailCom (RCN-218 data spaces 2 and 4). The OLED briefly shows the
+name and address followed by up to eight labelled functions. A failed read
+leaves the assigned address usable. In the Z21 app, select by address.
+See the [icon gallery and bench procedure](docs/specs/dcc-a-survey/README.md)
+for coverage and the remaining hardware check for [#81](https://github.com/cc90202/DCC-esp32/issues/81).
 
 DCC-A is **off by default**. To try it, enable DCC-A on the decoder and
 build the firmware with `cargo build-esp-release --features dcc-a`.

@@ -52,7 +52,7 @@ impl PackedRailcomPacketMetadata {
     const CUTOUT_MODE_WIDTH: u32 = 2;
     const HAS_POM_REQUEST_ID_BIT: u32 = 2;
     const LOGON_FIELD: u32 = 3;
-    const LOGON_WIDTH: u32 = 2;
+    const LOGON_WIDTH: u32 = 3;
     #[inline(always)]
     pub(crate) const fn from_raw(raw: u32) -> Self {
         Self(PackedAddressFlags::from_raw(raw))
@@ -95,6 +95,8 @@ impl PackedRailcomPacketMetadata {
                 LogonCommand::Enable => 1,
                 LogonCommand::Select => 2,
                 LogonCommand::Assign => 3,
+                LogonCommand::ReadBlock => 4,
+                LogonCommand::GetData => 5,
             },
         ))
     }
@@ -105,6 +107,8 @@ impl PackedRailcomPacketMetadata {
             1 => LogonCommand::Enable,
             2 => LogonCommand::Select,
             3 => LogonCommand::Assign,
+            4 => LogonCommand::ReadBlock,
+            5 => LogonCommand::GetData,
             _ => unreachable!(),
         }
     }
@@ -223,6 +227,8 @@ mod tests {
             LogonCommand::Enable,
             LogonCommand::Select,
             LogonCommand::Assign,
+            LogonCommand::ReadBlock,
+            LogonCommand::GetData,
         ] {
             let packed = PackedRailcomPacketMetadata::from_raw(
                 PackedRailcomPacketMetadata::new(

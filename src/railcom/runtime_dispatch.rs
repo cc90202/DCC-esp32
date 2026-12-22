@@ -81,6 +81,8 @@ fn dispatch_logon_response(
     scheduler_sender: SchedulerCommandSender,
 ) {
     let answer = match response {
+        RailcomLogonResponse::BlockAck => LogonAnswer::BlockAck,
+        RailcomLogonResponse::Data(command, data) => LogonAnswer::Data(command, data),
         RailcomLogonResponse::DecoderId(logon_id) => LogonAnswer::Announced(DecoderUid {
             manufacturer_id: logon_id.manufacturer_id,
             decoder_id: logon_id.decoder_id,
@@ -93,7 +95,7 @@ fn dispatch_logon_response(
                 logon_select.address,
             );
             log_first_sighting("railcom logon address", sighting);
-            LogonAnswer::WantsAddress(logon_select.address)
+            LogonAnswer::WantsAddress(logon_select.address, logon_select.spaces)
         }
         RailcomLogonResponse::DecoderState(_) => LogonAnswer::Confirmed,
     };
@@ -126,9 +128,13 @@ fn report_unreadable_logon_answer(
         return;
     }
     let report = match (command, answer) {
-        (LogonCommand::Select | LogonCommand::Assign, None | Some(Err(_))) => {
-            LogonAnswer::Unanswered(command)
-        }
+        (
+            LogonCommand::Select
+            | LogonCommand::Assign
+            | LogonCommand::ReadBlock
+            | LogonCommand::GetData,
+            None | Some(Err(_)),
+        ) => LogonAnswer::Unanswered(command),
         (LogonCommand::Enable, Some(Err(error))) if error.is_logon_collision() => {
             LogonAnswer::Collided
         }

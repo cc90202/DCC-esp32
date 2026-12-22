@@ -818,7 +818,7 @@ mod tests {
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
 
-            answer(&mut core, LogonAnswer::WantsAddress(address()));
+            answer(&mut core, LogonAnswer::WantsAddress(address(), 0));
             let assigned = loop {
                 if let DccPacket::LogonAssign { address, .. } = emit(&mut core).packet {
                     break address;
@@ -1012,7 +1012,7 @@ mod tests {
             drive(&mut core, DccAddress::new_short(40).unwrap());
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
-            answer(&mut core, LogonAnswer::WantsAddress(address()));
+            answer(&mut core, LogonAnswer::WantsAddress(address(), 0));
             while !matches!(emit(&mut core).packet, DccPacket::LogonAssign { .. }) {}
             answer(&mut core, LogonAnswer::Confirmed);
 

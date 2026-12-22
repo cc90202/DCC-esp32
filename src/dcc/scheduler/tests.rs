@@ -2440,3 +2440,18 @@ fn filler_turns_rotate_among_the_stopped_slots() {
         );
     }
 }
+
+#[test]
+fn metadata_transfers_leave_turns_for_driving() {
+    let mut manager = SlotManager::new();
+    let data = DccPacket::GetData { start: false };
+    assert!(manager.railcom_telemetry_packet(data));
+    assert_eq!(manager.build_next_packet(), Some(data));
+    assert!(manager.set_speed(addr(3), ls(10, SpeedFormat::Speed128), Direction::Forward));
+    assert!(manager.railcom_telemetry_packet(data));
+    assert_eq!(
+        manager.build_next_packet(),
+        DccPacket::speed_128step(addr(3), 10, Direction::Forward)
+    );
+    assert_eq!(manager.build_next_packet(), Some(data));
+}

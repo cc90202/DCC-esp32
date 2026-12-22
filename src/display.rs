@@ -1,5 +1,10 @@
 //! OLED display event types and async task.
 
+#[cfg(feature = "dcc-a")]
+mod carousel;
+#[cfg(feature = "dcc-a")]
+pub mod tn218;
+
 use crate::system_status::{BootStep, DisplayEvent, ProvisioningSsid};
 
 use crate::station_status::{FaultCause, LedState};
@@ -135,6 +140,8 @@ pub type RowText = heapless::String<ROW_COLUMNS>;
 /// don't need to thread six independent `&mut` parameters through the task.
 #[derive(Debug, Clone)]
 pub struct DisplayModel {
+    #[cfg(feature = "dcc-a")]
+    carousel: Option<carousel::Carousel>,
     boot_step: BootStep,
     ip: Option<[u8; 4]>,
     provisioning_ssid: Option<ProvisioningSsid>,
@@ -168,6 +175,8 @@ impl DisplayModel {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            #[cfg(feature = "dcc-a")]
+            carousel: None,
             boot_step: BootStep::PeripheralsInit,
             ip: None,
             provisioning_ssid: None,
@@ -215,6 +224,21 @@ impl DisplayModel {
             DisplayEvent::LogonStatus(status) => self.logon = status,
             #[cfg(feature = "dcc-a")]
             DisplayEvent::NewLoco(address) => self.new_loco = Some((address, NEW_LOCO_TURNS)),
+            #[cfg(feature = "dcc-a")]
+            DisplayEvent::LocoInfo(info) => {
+                self.new_loco = None;
+                self.carousel = Some(carousel::Carousel::new(info));
+            }
+        }
+        #[cfg(feature = "dcc-a")]
+        if self.state != LedState::Running
+            || self.fault.is_some()
+            || self.message.is_some()
+            || self.logon.probe_blocked
+            || self.provisioning_ssid.is_some()
+            || self.boot_step == BootStep::UsbRecovery
+        {
+            self.carousel = None;
         }
     }
 
@@ -289,6 +313,21 @@ impl DisplayModel {
             }
         }
         Some(row)
+    }
+
+    /// Advances the optional DCC-A overlay by 50 ms. Returns whether to redraw.
+    #[cfg(feature = "dcc-a")]
+    pub fn tick_carousel(&mut self) -> bool {
+        let Some(slides) = &mut self.carousel else {
+            return false;
+        };
+        if !slides.tick() {
+            return false;
+        }
+        if slides.finished() {
+            self.carousel = None;
+        }
+        true
     }
 
     /// Moves the rows that show one thing after the other to the next one.
@@ -516,6 +555,12 @@ async fn render(
         return transfer(display.flush()).await;
     }
 
+    #[cfg(feature = "dcc-a")]
+    if let Some(carousel) = &model.carousel {
+        carousel.draw(display);
+        return transfer(display.flush()).await;
+    }
+
     // Yellow zone (pixels 0-15): title
     Text::new(TITLE, Point::new(0, 10), style)
         .draw(display)
@@ -646,6 +691,22 @@ pub async fn display_task(
     }
 }
 
+#[cfg(target_arch = "riscv32")]
+async fn render_running_tick(
+    display: &mut Oled,
+    #[cfg(feature = "dcc-a")] model: &mut DisplayModel,
+    frame: u8,
+) -> Result<(), TransferError> {
+    #[cfg(feature = "dcc-a")]
+    if model.carousel.is_some() {
+        if model.tick_carousel() {
+            render(display, model, frame).await?;
+        }
+        return Ok(());
+    }
+    render_throbber(display, frame).await
+}
+
 /// Apply display events and redraw until a transfer to the panel fails.
 #[cfg(target_arch = "riscv32")]
 async fn drive(
@@ -688,16 +749,19 @@ async fn drive(
             }
             if now >= next_throbber_tick {
                 advance_throbber(throbber_frame, &mut next_throbber_tick);
-                render_throbber(display, *throbber_frame).await?;
+                render_running_tick(
+                    display,
+                    #[cfg(feature = "dcc-a")]
+                    model,
+                    *throbber_frame,
+                )
+                .await?;
                 continue;
             }
 
             if let Ok(event) = with_timeout(next_throbber_tick - now, receiver.receive()).await {
                 model.apply(event);
                 render(display, model, *throbber_frame).await?;
-            } else {
-                advance_throbber(throbber_frame, &mut next_throbber_tick);
-                render_throbber(display, *throbber_frame).await?;
             }
         }
     }

@@ -23,8 +23,11 @@ use dcc_protocol::packet::{DccAddress, DccPacket, LogonCommand, LogonGroup, Logo
 use embassy_time::{Duration, Instant};
 use heapless::Vec;
 
+mod reader;
+use reader::Reader;
+
 use super::{DecoderUid, LogonAnswer};
-use crate::system_status::{AddressConflict, LogonStatus};
+use crate::system_status::{AddressConflict, LocoInfo, LogonStatus};
 
 /// Decoders the table follows. Above the 12 locomotive slots, so a decoder
 /// that failed its logon does not take the place of a working one.
@@ -104,6 +107,7 @@ const SELECT_SHORT_INFO: u8 = 0xff;
 /// A change in the decoder table worth telling the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LogonEvent {
+    Metadata(LocoInfo),
     /// The decoder now answers to `address`, which differs from `wanted`
     /// when that one was taken. `late` when it came well after the track was
     /// powered: a locomotive just put on the rails.
@@ -137,6 +141,8 @@ enum Stage {
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
+    spaces: u8,
+    read_started: bool,
     uid: DecoderUid,
     stage: Stage,
     /// Address the decoder asked for in its last short info.
@@ -233,6 +239,7 @@ struct InFlight {
 }
 
 pub(super) struct LogonTable {
+    reader: Option<Reader>,
     /// Entries are never removed, only reused while none of their commands
     /// is awaited, so an index stays valid.
     entries: Vec<Entry, LOGON_TABLE_CAPACITY>,
@@ -255,6 +262,7 @@ impl LogonTable {
     /// `session_seed`.
     pub(super) const fn new(station_id: u16, session_seed: u8) -> Self {
         Self {
+            reader: None,
             entries: Vec::new(),
             in_flight: None,
             station_id,
@@ -266,10 +274,13 @@ impl LogonTable {
     /// Starts a new session: the track has just been powered, and every
     /// decoder on it logs on again.
     pub(super) fn start_session(&mut self, now: Instant) {
+        self.reader = None;
         self.session = self.session.wrapping_add(SESSION_STEP);
         self.in_flight = None;
         self.invitation = Some(Invitation::starting_at(now));
         for entry in &mut self.entries {
+            entry.read_started = false;
+            entry.spaces = 0;
             entry.stage = Stage::Away;
             entry.attempts_left = ATTEMPTS;
             entry.rest_until = None;
@@ -299,15 +310,27 @@ impl LogonTable {
                 }
                 None
             }
-            LogonAnswer::WantsAddress(wanted) => {
+            LogonAnswer::WantsAddress(wanted, spaces) => {
                 let entry = self.take_answered(LogonCommand::Select)?;
                 let address = self.address_for(entry, wanted, in_use);
                 let entry = &mut self.entries[entry];
+                entry.spaces = spaces & reader::SPACES;
                 entry.wanted = Some(wanted);
                 entry.address = Some(address);
                 entry.stage = Stage::Assigning;
                 entry.attempts_left = ATTEMPTS;
                 None
+            }
+            LogonAnswer::BlockAck => {
+                self.take_answered(LogonCommand::ReadBlock)?;
+                self.reader.as_mut()?.ack();
+                None
+            }
+            LogonAnswer::Data(command, bytes) => {
+                self.take_answered(command)?;
+                let info = self.reader.as_mut()?.data(command, bytes)?;
+                self.reader = None;
+                Some(LogonEvent::Metadata(info))
             }
             LogonAnswer::Confirmed => {
                 let entry = self.take_answered(LogonCommand::Assign)?;
@@ -385,8 +408,7 @@ impl LogonTable {
         self.attempt_failed(in_flight.entry, in_flight.command, now)
     }
 
-    /// Next logon packet to send: the invitation when it is due, else a
-    /// select or assign if none is awaiting its answer.
+    /// Invitations and registration take precedence over metadata reads.
     pub(super) fn next_packet(&mut self, now: Instant) -> Option<DccPacket> {
         if let Some(invitation) = &mut self.invitation
             && !invitation.handed
@@ -402,11 +424,18 @@ impl LogonTable {
         if self.in_flight.is_some() {
             return None;
         }
-        let (index, entry) = self
+        let Some((index, &entry)) = self
             .entries
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.is_due(now))?;
+            .find(|(_, entry)| entry.is_due(now))
+        else {
+            return self.metadata_packet();
+        };
+        // A new SELECT invalidates the previous decoder selection.
+        if let Some(reader) = self.reader.take() {
+            self.entries[reader.index].read_started = false;
+        }
         let DecoderUid {
             manufacturer_id,
             decoder_id,
@@ -438,6 +467,26 @@ impl LogonTable {
         Some(packet)
     }
 
+    fn metadata_packet(&mut self) -> Option<DccPacket> {
+        if self.reader.is_none() {
+            let (index, entry) =
+                self.entries.iter_mut().enumerate().find(|(_, e)| {
+                    e.stage == Stage::Assigned && !e.read_started && e.spaces != 0
+                })?;
+            entry.read_started = true;
+            self.reader = Some(Reader::new(index, entry.address?.value(), entry.spaces));
+        }
+        let reader = self.reader.as_ref()?;
+        let packet = reader.packet(self.entries[reader.index].uid);
+        self.in_flight = Some(InFlight {
+            entry: reader.index,
+            command: packet.logon_command(),
+            packet,
+            deadline: None,
+        });
+        Some(packet)
+    }
+
     /// Whether the last packet handed out has not reached the track yet.
     fn awaits_emission(&self) -> bool {
         self.in_flight
@@ -460,6 +509,10 @@ impl LogonTable {
     ///
     /// For a track that lost power under the decoder that was answering.
     pub(super) fn suspend(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            self.entries[reader.index].read_started = false;
+            self.in_flight = None;
+        }
         if !self.awaits_emission() {
             self.in_flight = None;
         }
@@ -486,6 +539,8 @@ impl LogonTable {
 
     fn announce(&mut self, uid: DecoderUid) -> Option<LogonEvent> {
         let fresh = Entry {
+            spaces: 0,
+            read_started: false,
             uid,
             stage: Stage::Selecting,
             wanted: None,
@@ -548,6 +603,11 @@ impl LogonTable {
         command: LogonCommand,
         now: Instant,
     ) -> Option<LogonEvent> {
+        if matches!(command, LogonCommand::ReadBlock | LogonCommand::GetData) {
+            let info = self.reader.as_mut()?.failed()?;
+            self.reader = None;
+            return Some(LogonEvent::Metadata(info));
+        }
         let entry = &mut self.entries[entry];
         entry.attempts_left = entry.attempts_left.saturating_sub(1);
         if entry.attempts_left > 0 {
@@ -660,9 +720,89 @@ mod tests {
     ) -> Option<LogonEvent> {
         table.on_answer(LogonAnswer::Announced(uid(decoder_id)), START, in_use);
         assert_eq!(send(table), Some(select(decoder_id)));
-        table.on_answer(LogonAnswer::WantsAddress(wanted), START, in_use);
+        table.on_answer(LogonAnswer::WantsAddress(wanted, 0), START, in_use);
         assert!(matches!(send(table), Some(DccPacket::LogonAssign { .. })));
         table.on_answer(LogonAnswer::Confirmed, START, in_use)
+    }
+
+    #[test]
+    fn registered_loco_gets_name_and_icons_once_even_with_legacy_select() {
+        let mut table = LogonTable::new(STATION, 0);
+        let answer = |table: &mut LogonTable, a| table.on_answer(a, START, nothing_driven);
+        answer(&mut table, LogonAnswer::Announced(uid(1)));
+        assert_eq!(send(&mut table), Some(select(1)));
+        answer(&mut table, LogonAnswer::WantsAddress(short(3), 0x14));
+        assert_eq!(send(&mut table), Some(assign(1, short(3))));
+        assert!(matches!(
+            answer(&mut table, LogonAnswer::Confirmed),
+            Some(LogonEvent::Registered { .. })
+        ));
+        let read = |space| DccPacket::ReadBlock {
+            manufacturer_id: 145,
+            decoder_id: 1,
+            space,
+        };
+        assert_eq!(send(&mut table), Some(read(2)));
+        assert_eq!(send(&mut table), None);
+        answer(&mut table, LogonAnswer::BlockAck);
+        let mut gui = *b"\x0bE.656\0\0\0\0\0\x02\0\0\0\0\0\0";
+        gui[12] = dcc_protocol::logon::crc8_seeded(2, &gui[..12]);
+        for (i, chunk) in gui.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(send(&mut table), Some(DccPacket::GetData { start: i == 0 }));
+            assert_eq!(
+                answer(&mut table, LogonAnswer::Data(LogonCommand::GetData, *chunk)),
+                None
+            );
+        }
+        assert_eq!(send(&mut table), Some(read(4)));
+        let data = [5, 0, 1, 3, 0xce, 1];
+        answer(&mut table, LogonAnswer::Data(LogonCommand::ReadBlock, data));
+        assert_eq!(send(&mut table), Some(DccPacket::GetData { start: true }));
+        let crc = dcc_protocol::logon::crc8_seeded(4, &data);
+        let Some(LogonEvent::Metadata(info)) = answer(
+            &mut table,
+            LogonAnswer::Data(LogonCommand::GetData, [crc, 0, 0, 0, 0, 0]),
+        ) else {
+            panic!("missing metadata")
+        };
+        assert_eq!(info.address, 3);
+        assert_eq!(info.name, *b"E.656\0\0\0");
+        assert_eq!(&info.icons[..2], &[Some((0, 1)), Some((3, 206))]);
+        assert_eq!(send(&mut table), None);
+        log_on(&mut table, 1, short(3), nothing_driven);
+        assert_eq!(send(&mut table), None);
+    }
+
+    #[test]
+    fn lost_blocks_restart_at_select_and_never_undo_registration() {
+        let mut table = LogonTable::new(STATION, 0);
+        table.on_answer(LogonAnswer::Announced(uid(1)), START, nothing_driven);
+        assert_eq!(send(&mut table), Some(select(1)));
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 16),
+            START,
+            nothing_driven,
+        );
+        assert_eq!(send(&mut table), Some(assign(1, short(3))));
+        table.on_answer(LogonAnswer::Confirmed, START, nothing_driven);
+        let packet = send(&mut table).unwrap();
+        assert!(matches!(packet, DccPacket::ReadBlock { space: 4, .. }));
+        table.on_answer(LogonAnswer::BlockAck, START, nothing_driven);
+        assert_eq!(send(&mut table), Some(DccPacket::GetData { start: true }));
+        assert_eq!(table.expire(START + ANSWER_TIMEOUT), None);
+        assert_eq!(send(&mut table), Some(packet));
+        let result = table.on_answer(
+            LogonAnswer::Unanswered(LogonCommand::ReadBlock),
+            START,
+            nothing_driven,
+        );
+        assert!(matches!(
+            result,
+            Some(LogonEvent::Metadata(LocoInfo { address: 3, .. }))
+        ));
+        assert_eq!(send(&mut table), None);
+        assert_eq!(table.entries[0].stage, Stage::Assigned);
+        assert!(!table.entries[0].failed);
     }
 
     #[test]
@@ -675,7 +815,11 @@ mod tests {
         );
         assert_eq!(send(&mut table), Some(select(7)));
         assert_eq!(
-            table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven),
+            table.on_answer(
+                LogonAnswer::WantsAddress(short(3), 0),
+                START,
+                nothing_driven
+            ),
             None
         );
         assert_eq!(send(&mut table), Some(assign(7, short(3))));
@@ -699,7 +843,11 @@ mod tests {
 
         assert_eq!(send(&mut table), Some(select(1)));
         assert_eq!(table.next_packet(START), None);
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
         assert_eq!(send(&mut table), Some(assign(1, short(3))));
         table.on_answer(LogonAnswer::Confirmed, START, nothing_driven);
         assert_eq!(send(&mut table), Some(select(2)));
@@ -742,7 +890,7 @@ mod tests {
         table.on_answer(LogonAnswer::Announced(uid(7)), START, nothing_driven);
         send(&mut table);
         table.on_answer(
-            LogonAnswer::WantsAddress(long(1_000)),
+            LogonAnswer::WantsAddress(long(1_000), 0),
             START,
             nothing_driven,
         );
@@ -809,7 +957,11 @@ mod tests {
         let mut table = LogonTable::new(STATION, 0);
         table.on_answer(LogonAnswer::Announced(uid(7)), START, nothing_driven);
         send(&mut table);
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
         for _ in 0..ATTEMPTS {
             send(&mut table);
             table.on_answer(
@@ -831,7 +983,11 @@ mod tests {
         let mut table = LogonTable::new(STATION, 0);
         table.on_answer(LogonAnswer::Announced(uid(7)), START, nothing_driven);
         send(&mut table);
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
 
         table.on_answer(LogonAnswer::Announced(uid(7)), START, nothing_driven);
 
@@ -843,7 +999,11 @@ mod tests {
         let mut table = LogonTable::new(STATION, 0);
         table.on_answer(LogonAnswer::Announced(uid(7)), START, nothing_driven);
         send(&mut table);
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
 
         let events: std::vec::Vec<_> = (0..ATTEMPTS)
             .map(|_| {
@@ -906,12 +1066,20 @@ mod tests {
 
         // The select is handed out again but is not on the track yet.
         assert_eq!(table.next_packet(START), Some(select(1)));
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
         table.packet_emitted(select(1), START);
         // An assign confirmation does not answer a select either.
         table.on_answer(LogonAnswer::Confirmed, START, nothing_driven);
 
-        table.on_answer(LogonAnswer::WantsAddress(short(5)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(5), 0),
+            START,
+            nothing_driven,
+        );
         assert_eq!(send(&mut table), Some(assign(1, short(5))));
     }
 
@@ -1042,7 +1210,7 @@ mod tests {
         for decoder_id in 1..=12u8 {
             assert_eq!(send(&mut table), Some(select(u32::from(decoder_id))));
             table.on_answer(
-                LogonAnswer::WantsAddress(short(decoder_id)),
+                LogonAnswer::WantsAddress(short(decoder_id), 0),
                 START,
                 nothing_driven,
             );
@@ -1294,7 +1462,11 @@ mod tests {
         invite(&mut table, START);
 
         assert_eq!(table.expire(START + ANSWER_TIMEOUT), None);
-        table.on_answer(LogonAnswer::WantsAddress(short(3)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 0),
+            START,
+            nothing_driven,
+        );
         assert_eq!(table.next_packet(START), None);
     }
 
@@ -1419,7 +1591,11 @@ mod tests {
         let at_power_on = log_on(&mut table, 1, short(3), nothing_driven);
         table.on_answer(LogonAnswer::Announced(uid(2)), START, nothing_driven);
         assert_eq!(send(&mut table), Some(select(2)));
-        table.on_answer(LogonAnswer::WantsAddress(short(4)), START, nothing_driven);
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(4), 0),
+            START,
+            nothing_driven,
+        );
         assert_eq!(send(&mut table), Some(assign(2, short(4))));
         let put_on_later = table.on_answer(
             LogonAnswer::Confirmed,
