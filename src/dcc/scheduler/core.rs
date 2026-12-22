@@ -126,12 +126,19 @@ impl SchedulerCore {
         &mut self,
         message: LocoRequestMessage,
         now_ticks: u64,
+        current_power: Option<crate::authority::TrackPowerGeneration>,
         accepts: impl Fn(crate::authority::LeasePermit) -> bool,
         accept_epoch: impl FnOnce(crate::authority::LeasePermit) -> bool,
     ) {
         debug_assert!(self.loco_response_outbox.is_ready());
-        let response =
-            handle_loco_request_message(&mut self.slots, message, now_ticks, accepts, accept_epoch);
+        let response = handle_loco_request_message(
+            &mut self.slots,
+            message,
+            now_ticks,
+            current_power,
+            accepts,
+            accept_epoch,
+        );
         self.loco_response_outbox.stage(response);
     }
 
@@ -351,33 +358,31 @@ pub(super) fn handle_loco_request_message(
     slot_manager: &mut SlotManager,
     message: LocoRequestMessage,
     now_ticks: u64,
+    current_power: Option<crate::authority::TrackPowerGeneration>,
     accepts: impl Fn(crate::authority::LeasePermit) -> bool,
     accept_epoch: impl FnOnce(crate::authority::LeasePermit) -> bool,
 ) -> LocoResponse {
-    let result = if message.deadline.is_expired_at(now_ticks) {
-        LocoRequestResult::Expired
-    } else {
-        match message.request {
-            SchedulerRequest::ResetForLease { permit } if accepts(permit) => {
-                if accept_epoch(permit) {
-                    slot_manager.reset_for_lease(permit);
-                    LocoRequestResult::LeaseReset(permit.epoch())
-                } else {
-                    LocoRequestResult::Rejected
-                }
-            }
-            SchedulerRequest::ResetForLease { .. } => LocoRequestResult::Rejected,
-            SchedulerRequest::Loco { request, permit } => {
-                if !request.requires_lease()
-                    || permit
-                        .is_some_and(|permit| accepts(permit) && slot_manager.accepts_lease(permit))
-                {
-                    slot_manager.handle_loco_request(request)
-                } else {
-                    LocoRequestResult::Rejected
-                }
-            }
+    let result = match message.request {
+        _ if message.deadline.is_expired_at(now_ticks) => LocoRequestResult::Expired,
+        SchedulerRequest::ResetForLease { permit } if accepts(permit) && accept_epoch(permit) => {
+            slot_manager.reset_for_lease(permit);
+            LocoRequestResult::LeaseReset(permit.epoch())
         }
+        SchedulerRequest::ResetForLease { .. } => LocoRequestResult::Rejected,
+        SchedulerRequest::Loco {
+            request,
+            permit,
+            power_generation,
+        } if !request.requires_lease()
+            || (power_generation.is_some()
+                && power_generation == current_power
+                && permit.is_some_and(|permit| {
+                    accepts(permit) && slot_manager.accepts_lease(permit)
+                })) =>
+        {
+            slot_manager.handle_loco_request(request)
+        }
+        SchedulerRequest::Loco { .. } => LocoRequestResult::Rejected,
     };
     LocoResponse {
         request_id: message.request_id,
@@ -418,10 +423,12 @@ mod tests {
                 request: SchedulerRequest::Loco {
                     request: super::super::LocoRequest::GetState { address: address() },
                     permit: Some(permit()),
+                    power_generation: Some(crate::authority::TrackPowerGeneration::new(1)),
                 },
                 deadline: super::super::LocoRequestDeadline::from_ticks(101),
             },
             100,
+            Some(crate::authority::TrackPowerGeneration::new(1)),
             |_| true,
             |_| true,
         );
@@ -459,10 +466,12 @@ mod tests {
                         direction: Direction::Forward,
                     },
                     permit: Some(permit),
+                    power_generation: Some(crate::authority::TrackPowerGeneration::new(1)),
                 },
                 deadline: super::super::LocoRequestDeadline::from_ticks(101),
             },
             100,
+            Some(crate::authority::TrackPowerGeneration::new(1)),
             |_| true,
             |_| true,
         );
@@ -486,6 +495,7 @@ mod tests {
             core.handle_command(SchedulerCommand::ProgramOnMain {
                 request_id: PomRequestId::new(77),
                 permit,
+                power_generation: crate::authority::TrackPowerGeneration::new(1),
                 packet: DccPacket::PomReadByte {
                     address: address(),
                     cv: crate::dcc::PomCv::new(1).expect("valid CV"),
@@ -518,6 +528,7 @@ mod tests {
             let command = SchedulerCommand::ProgramOnMain {
                 request_id: PomRequestId::new(77),
                 permit,
+                power_generation: crate::authority::TrackPowerGeneration::new(1),
                 packet: read,
             };
             assert_eq!(core.handle_command(command), CommandOutcome::Applied);
@@ -546,6 +557,7 @@ mod tests {
         let command = SchedulerCommand::ProgramOnMain {
             request_id: PomRequestId::new(77),
             permit,
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             packet: read,
         };
         assert_eq!(core.handle_command(command), CommandOutcome::Applied);

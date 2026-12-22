@@ -50,12 +50,8 @@ pub(super) async fn handle_cv_pom_write(
         Ok(plan) => plan,
         Err(error) => return reject_admission(out, ctx, address, cv, PomOperation::Write, error),
     };
-    let Some(permit) = ctx.lease_permit else {
+    let Some(job) = prepare_job(ctx, PomPlan::Write(plan)) else {
         return encode_nack(out);
-    };
-    let job = PomJob {
-        permit,
-        plan: PomPlan::Write(plan),
     };
     submit(loco_slots, session, out, ctx, job).await
 }
@@ -72,14 +68,20 @@ pub(super) async fn handle_cv_pom_read(
         Ok(plan) => plan,
         Err(error) => return reject_admission(out, ctx, address, cv, PomOperation::Read, error),
     };
-    let Some(permit) = ctx.lease_permit else {
+    let Some(job) = prepare_job(ctx, PomPlan::Read(plan)) else {
         return encode_nack(out);
     };
-    let job = PomJob {
-        permit,
-        plan: PomPlan::Read(plan),
-    };
     submit(loco_slots, session, out, ctx, job).await
+}
+
+fn prepare_job(ctx: &Z21Ctx<'_>, plan: PomPlan) -> Option<PomJob> {
+    let permit = ctx.lease_permit?;
+    let power_generation = ctx.observed_power?;
+    (crate::track_output::power_generation() == Some(power_generation)).then_some(PomJob {
+        permit,
+        power_generation,
+        plan,
+    })
 }
 
 /// Answers at once only when the request is refused or fails to start; a
@@ -156,18 +158,25 @@ pub(super) async fn start_request(
     pom_request_sender: &PomRequestSender,
 ) -> PomCompletion<embassy_net::IpEndpoint> {
     let PomStart { request_id, job } = start;
+    if !job.is_current_power(crate::track_output::power_generation()) {
+        return session.complete(request_id, PomOutcome::Refused);
+    }
     let (address, cv, op) = match job.plan {
         PomPlan::Read(plan) => {
-            if !refresh_target(loco_slots, loco, job.permit, plan).await {
+            if !refresh_target(loco_slots, loco, job.permit, job.power_generation, plan).await {
                 return session.complete(request_id, PomOutcome::Refused);
             }
             (plan.address, plan.cv, PomOp::Read)
         }
         PomPlan::Write(plan) => (plan.address, plan.cv, PomOp::Write(plan.value)),
     };
+    if !job.is_current_power(crate::track_output::power_generation()) {
+        return session.complete(request_id, PomOutcome::Refused);
+    }
     let request = PomRequest {
         request_id,
         permit: job.permit,
+        power_generation: job.power_generation,
         address,
         cv,
         op,
@@ -183,6 +192,7 @@ async fn refresh_target(
     loco_slots: &mut LocoSlots,
     loco: &LocoChannels<'_>,
     permit: LeasePermit,
+    power_generation: crate::authority::TrackPowerGeneration,
     plan: PomReadPlan,
 ) -> bool {
     let address = plan.address;
@@ -192,6 +202,7 @@ async fn refresh_target(
         loco.response_receiver,
         loco.next_request_id,
         Some(permit),
+        Some(power_generation),
         plan.refresh_request,
     )
     .await;
@@ -238,6 +249,7 @@ pub(super) async fn release_target(
         loco.request_sender,
         loco.response_receiver,
         loco.next_request_id,
+        None,
         None,
         request,
     )

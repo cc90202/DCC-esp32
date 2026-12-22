@@ -192,6 +192,7 @@ fn handle_loco_requests(
         core.handle_loco_request(
             message,
             Instant::now().as_ticks(),
+            crate::track_output::power_generation(),
             crate::track_authority::accepts_current,
             crate::track_authority::accept_epoch,
         );
@@ -331,10 +332,15 @@ fn apply_command(
     #[cfg(feature = "dcc-a")] display: DisplaySender,
     command: SchedulerCommand,
 ) {
-    if let SchedulerCommand::ProgramOnMain { permit, .. } = command
-        && !crate::track_authority::accepts_current(permit)
+    if let SchedulerCommand::ProgramOnMain {
+        permit,
+        power_generation,
+        ..
+    } = command
+        && (!crate::track_authority::accepts_current(permit)
+            || crate::track_output::power_generation() != Some(power_generation))
     {
-        defmt::warn!("scheduler rejected expired POM lease");
+        defmt::warn!("scheduler rejected stale POM authority");
         return;
     }
     #[cfg(feature = "dcc-a")]

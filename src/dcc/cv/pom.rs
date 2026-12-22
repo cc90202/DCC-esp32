@@ -51,6 +51,7 @@ pub(crate) fn pom_runtime_stats() -> PomRuntimeStats {
 pub struct PomRequest {
     pub request_id: PomRequestId,
     pub permit: crate::authority::LeasePermit,
+    pub power_generation: crate::authority::TrackPowerGeneration,
     pub address: DccAddress,
     pub cv: PomCv,
     pub op: PomOp,
@@ -515,6 +516,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(7),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(8),
             op: PomOp::Read,
@@ -542,6 +544,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(11),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(29),
             op: PomOp::Write(6),
@@ -570,6 +573,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(11),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(29),
             op: PomOp::Write(6),
@@ -596,6 +600,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(7),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(8),
             op: PomOp::Read,
@@ -620,6 +625,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(7),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(8),
             op: PomOp::Read,
@@ -644,6 +650,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(8),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(9),
             op: PomOp::Read,
@@ -668,6 +675,7 @@ mod tests {
         let request = PomRequest {
             request_id: pom_id(9),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(10),
             op: PomOp::Read,
@@ -695,6 +703,7 @@ mod tests {
         let request = |cv: u16, op: PomOp| PomRequest {
             request_id: pom_id(1),
             permit: permit(),
+            power_generation: crate::authority::TrackPowerGeneration::new(1),
             address: DccAddress::new_short(3).unwrap(),
             cv: pom_cv(cv),
             op,

@@ -2,6 +2,7 @@
 
 use crate::application::loco_projection::projected_slot_index;
 use crate::application::{LeasePermit, LocoSlots};
+use crate::authority::TrackPowerGeneration;
 use crate::dcc::{DccAddress, LocoRequest, PomCv, PomRequestId, SpeedFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +87,15 @@ fn projected_format(slots: &LocoSlots, address: DccAddress) -> SpeedFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PomJob {
     pub(crate) permit: LeasePermit,
+    pub(crate) power_generation: TrackPowerGeneration,
     pub(crate) plan: PomPlan,
+}
+
+impl PomJob {
+    #[must_use]
+    pub(crate) fn is_current_power(self, current: Option<TrackPowerGeneration>) -> bool {
+        current == Some(self.power_generation)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,14 +142,7 @@ pub(crate) enum PomOutcome {
     /// A read answered at once because its client has since asked about
     /// another decoder; whatever the decoder answers is dropped.
     Superseded,
-    /// Refused before it reached the actor, for a reason already reported.
-    #[cfg_attr(
-        not(target_arch = "riscv32"),
-        expect(
-            dead_code,
-            reason = "only the target refresh step refuses a started read"
-        )
-    )]
+    /// Refused admission or a stale power generation.
     Refused,
 }
 
@@ -466,6 +468,7 @@ mod tests {
     fn read(cv: u16) -> PomJob {
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Read(
                 prepare_read(&[None; 12], true, address(), PomCv::new(cv).unwrap()).unwrap(),
             ),
@@ -475,6 +478,7 @@ mod tests {
     fn write(cv: u16, value: u8) -> PomJob {
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Write(
                 prepare_write(true, address(), PomCv::new(cv).unwrap(), value).unwrap(),
             ),
@@ -538,6 +542,7 @@ mod tests {
         let address = DccAddress::new_short(address).unwrap();
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Read(
                 prepare_read(&[None; 12], true, address, PomCv::new(cv).unwrap()).unwrap(),
             ),
@@ -668,6 +673,31 @@ mod tests {
                 next: None,
             }
         );
+    }
+
+    #[test]
+    fn queued_pom_cannot_start_after_power_cycle_with_same_lease_epoch() {
+        let mut session = Session::new();
+        let first = start(&mut session, OWNER, 10, read(8));
+        assert_eq!(session.submit(OWNER, 10, write(29, 2)), queued());
+        let next = session
+            .complete(first.request_id, PomOutcome::Value(5))
+            .next
+            .unwrap();
+        assert_eq!(first.job.permit, next.job.permit);
+        assert!(
+            next.job
+                .is_current_power(Some(TrackPowerGeneration::new(1)))
+        );
+        assert!(!next.job.is_current_power(None));
+        assert!(
+            !next
+                .job
+                .is_current_power(Some(TrackPowerGeneration::new(3)))
+        );
+        let completion = session.complete(next.request_id, PomOutcome::Refused);
+        assert_eq!(completion.delivery.unwrap().outcome, PomOutcome::Refused);
+        assert!(completion.next.is_none());
     }
 
     #[test]

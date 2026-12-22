@@ -52,8 +52,8 @@ use super::wifi::{NetInitError, start_network_stack};
 
 mod clients;
 use clients::{
-    expire_clients, fail_safe_stop, flush_loco_changes, observe_interests, record_mutation,
-    settle_departures, synchronize_lease,
+    expire_clients, fail_safe_stop, flush_loco_changes, observe_interests,
+    reconcile_after_power_on, record_mutation, settle_departures, synchronize_lease,
 };
 
 const Z21_PORT: u16 = 21105;
@@ -119,6 +119,7 @@ struct Z21LoopState {
     loco_slots: LocoSlots,
     clients: Clients<IpAddress, IpEndpoint>,
     owners: LocoOwners,
+    reconciled_power: Option<crate::authority::TrackPowerGeneration>,
     status_model: StatusModel,
     pom_session: Z21PomSession,
     next_loco_request_id: Cell<u32>,
@@ -130,6 +131,7 @@ impl Z21LoopState {
             loco_slots: [None; LOCO_SLOT_CAPACITY],
             clients: Clients::new(),
             owners: LocoOwners::new(),
+            reconciled_power: None,
             status_model: StatusModel::new(),
             pom_session: Z21PomSession::new(),
             next_loco_request_id: Cell::new(1),
@@ -188,6 +190,7 @@ async fn handle_udp_datagram(
     io: &Z21LoopIo,
 ) {
     let observed_at_ms = crate::clock::now_ms();
+    let observed_power = crate::track_output::power_generation();
     log_datagram(datagram, endpoint);
 
     for (frame_index, boundary) in z21_proto::iter_frames(datagram).enumerate() {
@@ -217,6 +220,7 @@ async fn handle_udp_datagram(
             command,
             endpoint,
             observed_at_ms,
+            observed_power,
             send_buf,
             state,
             io,
@@ -238,12 +242,16 @@ async fn handle_frame(
     command: Z21Command,
     endpoint: IpEndpoint,
     observed_at_ms: u64,
+    observed_power: Option<crate::authority::TrackPowerGeneration>,
     send_buf: &mut [u8],
     state: &mut Z21LoopState,
     io: &Z21LoopIo,
 ) -> bool {
+    super::client_watchdog::report_network_progress();
     let classification = classify_lease_activity(command);
-    if !expire_clients(state, io).await {
+    if !matches!(classification, LeaseClassification::SafetyCommand)
+        && !expire_clients(state, io).await
+    {
         return false;
     }
     let session = match classification {
@@ -262,7 +270,10 @@ async fn handle_frame(
             };
             Some(session)
         }
-        LeaseClassification::SafetyCommand | LeaseClassification::None => None,
+        LeaseClassification::SafetyCommand => {
+            state.clients.update_endpoint(endpoint.addr, endpoint)
+        }
+        LeaseClassification::None => None,
     };
     let authorization = authorize_command(
         classification,
@@ -279,10 +290,18 @@ async fn handle_frame(
     if !synchronize_lease(lease_permit, state, io).await {
         return false;
     }
+    if matches!(
+        classification,
+        LeaseClassification::Activity(LeaseActivity::Acquire)
+    ) && !reconcile_after_power_on(state, io).await
+    {
+        return false;
+    }
     observe_interests(command, session, state);
     let ctx = Z21Ctx {
         endpoint,
         session,
+        observed_power,
         mutation: Cell::new(None),
         status_model: &state.status_model,
         lease_permit,
@@ -338,7 +357,6 @@ async fn broadcast_status(
     state: &mut Z21LoopState,
 ) {
     state.status_model.apply(event);
-    discard_pending_if_stopped(state);
     let status = TrackStatus::from_model(state.status_model);
     send_to_clients(
         socket,
@@ -347,14 +365,6 @@ async fn broadcast_status(
         state,
     )
     .await;
-}
-
-fn discard_pending_if_stopped(state: &mut Z21LoopState) {
-    if !state.status_model.track_power_on() {
-        for client in state.clients.iter_mut() {
-            client.clear_pending();
-        }
-    }
 }
 
 /// Sends safety status to all clients and system telemetry to interested clients.
@@ -412,7 +422,6 @@ async fn resync_status_if_overflowed(
     }
     info!("Z21 status rebuilt after dropped status events");
     // The dropped events never reached the clients: tell them what changed.
-    discard_pending_if_stopped(state);
     let after = TrackStatus::from_model(state.status_model);
     send_to_clients(
         socket,
@@ -452,7 +461,13 @@ async fn settle_pom(
             response_receiver: &io.loco_response_receiver,
             next_request_id: &state.next_loco_request_id,
         };
-        if let Some(delivery) = completion.delivery {
+        if let Some(mut delivery) = completion.delivery {
+            if !delivery
+                .job
+                .is_current_power(crate::track_output::power_generation())
+            {
+                delivery.outcome = PomOutcome::Refused;
+            }
             let response_len = encode_delivery(delivery, send_buf);
             if send_reply(socket, send_buf, response_len, delivery.reply)
                 .await
@@ -470,6 +485,9 @@ async fn settle_pom(
         // A queued request was admitted when it arrived; the track may have
         // stopped, or the lease changed, while it waited.
         if !state.status_model.pom_allowed()
+            || !start
+                .job
+                .is_current_power(crate::track_output::power_generation())
             || !crate::track_authority::accepts(start.job.permit)
             || !state
                 .pom_session
@@ -501,6 +519,7 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
         use embassy_futures::select::{Either4, select4};
 
         crate::liveness::beat(crate::liveness::Task::Net);
+        super::client_watchdog::report_network_progress();
         if !expire_clients(&mut state, &io).await {
             continue;
         }
@@ -516,8 +535,13 @@ async fn run_z21_loop(socket: UdpSocket<'static>, io: Z21LoopIo) -> ! {
         if let Ok(event) = io.net_status.try_receive() {
             broadcast_status(&socket, event, &mut send_buf, &mut state).await;
         }
+        if !reconcile_after_power_on(&mut state, &io).await {
+            continue;
+        }
         flush_loco_changes(&socket, &mut send_buf, &mut state).await;
-        let wait = if state.clients.iter().any(|client| client.has_pending()) {
+        let wait = if crate::track_output::is_track_enabled()
+            && state.clients.iter().any(|client| client.has_pending())
+        {
             Duration::from_millis(10)
         } else {
             Z21_BEAT_PERIOD

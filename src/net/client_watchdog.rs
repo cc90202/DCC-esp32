@@ -3,6 +3,8 @@
 //! This task owns the pure lease policy.  It is deliberately independent from
 //! UDP command execution so slow POM or scheduler work cannot delay bridge-off.
 
+use core::cell::Cell;
+use critical_section::Mutex;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Receiver, Sender};
@@ -14,6 +16,19 @@ use crate::system_status::channels::{BootReadySender, FaultEventSender};
 use crate::system_status::{BootReadyEvent, announce_ready};
 
 use crate::application::z21_sessions::CLIENT_TIMEOUT_MS;
+
+// The network loop bounds individual scheduler and socket waits. Five
+// seconds accommodates even a full orphan sweep and status fanout.
+const NETWORK_PROGRESS_TIMEOUT_MS: u64 = 5_000;
+static NETWORK_PROGRESS: Mutex<Cell<u64>> = Mutex::new(Cell::new(0));
+
+pub(super) fn report_network_progress() {
+    critical_section::with(|cs| NETWORK_PROGRESS.borrow(cs).set(crate::clock::now_ms()));
+}
+
+fn last_network_progress_ms() -> u64 {
+    critical_section::with(|cs| NETWORK_PROGRESS.borrow(cs).get())
+}
 
 /// All admitted clients share the station-level power permit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +82,12 @@ pub(crate) async fn client_watchdog_task(context: ClientWatchdogContext) -> ! {
     announce_ready(ready_sender, BootReadyEvent::LeaseWatchdog).await;
 
     loop {
-        let fallback_wake = crate::clock::now_ms().saturating_add(CLIENT_TIMEOUT_MS);
-        let wake_ms = policy.next_deadline_ms().unwrap_or(fallback_wake);
+        let now = crate::clock::now_ms();
+        let progress = last_network_progress_ms();
+        let fallback_wake = now.saturating_add(CLIENT_TIMEOUT_MS);
+        let wake_ms = policy
+            .supervised_deadline_ms(progress, NETWORK_PROGRESS_TIMEOUT_MS)
+            .unwrap_or(fallback_wake);
 
         match select(
             request_receiver.receive(),
@@ -77,12 +96,23 @@ pub(crate) async fn client_watchdog_task(context: ClientWatchdogContext) -> ! {
         .await
         {
             Either::First(request) => {
-                let decision = policy.handle(request, crate::clock::now_ms());
+                let now = crate::clock::now_ms();
+                let decision = policy
+                    .on_progress_timeout(
+                        now,
+                        last_network_progress_ms(),
+                        NETWORK_PROGRESS_TIMEOUT_MS,
+                    )
+                    .unwrap_or_else(|| policy.handle(request, now));
                 apply_decision(decision, &fault_sender, &trip_sender).await;
                 response_sender.send(decision).await;
             }
             Either::Second(()) => {
-                let Some(decision) = policy.on_timer(crate::clock::now_ms()) else {
+                let Some(decision) = policy.on_supervised_timer(
+                    crate::clock::now_ms(),
+                    last_network_progress_ms(),
+                    NETWORK_PROGRESS_TIMEOUT_MS,
+                ) else {
                     continue;
                 };
                 apply_decision(decision, &fault_sender, &trip_sender).await;

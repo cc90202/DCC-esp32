@@ -2,11 +2,14 @@
 
 use heapless::Vec;
 
-use crate::dcc::{DccAddress, LOCO_SLOT_CAPACITY, LocoRequest, LocoRequestResult};
+use super::{LocoSlots, LocoState};
+use crate::dcc::{DccAddress, LOCO_SLOT_CAPACITY, LocoRequest, LocoRequestResult, LogicalSpeed};
 
 pub(crate) const CLIENT_TIMEOUT_MS: u64 = 70_000;
 pub(crate) const CLIENT_CAPACITY: usize = 10;
 const SUBSCRIPTION_CAPACITY: usize = 16;
+// Retain the final state of evicted slots alongside current subscriptions.
+const PENDING_CAPACITY: usize = SUBSCRIPTION_CAPACITY + LOCO_SLOT_CAPACITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SessionId(u64);
@@ -35,7 +38,7 @@ pub(crate) struct Client<Identity, Endpoint> {
     last_seen_ms: u64,
     pub(crate) interests: Interests,
     subscriptions: Vec<DccAddress, SUBSCRIPTION_CAPACITY>,
-    pending: Vec<DccAddress, LOCO_SLOT_CAPACITY>,
+    pending: Vec<LocoState, PENDING_CAPACITY>,
 }
 
 impl<I, E> Client<I, E> {
@@ -50,21 +53,32 @@ impl<I, E> Client<I, E> {
         debug_assert!(inserted);
     }
 
-    fn mark_changed(&mut self, address: DccAddress) {
+    fn mark_changed(&mut self, state: LocoState) {
         let interested = self.interests.all_locos
-            || (self.interests.subscribed_locos && self.subscriptions.contains(&address));
-        if !interested || self.pending.contains(&address) {
+            || (self.interests.subscribed_locos && self.subscriptions.contains(&state.address));
+        if !interested {
             return;
         }
-        // A replaced slot can leave an obsolete notification in the queue.
+        if let Some(existing) = self
+            .pending
+            .iter_mut()
+            .find(|existing| existing.address == state.address)
+        {
+            *existing = state;
+            return;
+        }
         if self.pending.is_full() {
             self.pending.remove(0);
         }
-        let inserted = self.pending.push(address).is_ok();
+        let inserted = self.pending.push(state).is_ok();
         debug_assert!(inserted);
     }
 
-    fn take_pending(&mut self) -> Option<DccAddress> {
+    fn forget_pending(&mut self, address: DccAddress) {
+        self.pending.retain(|state| state.address != address);
+    }
+
+    fn take_pending(&mut self) -> Option<LocoState> {
         (!self.pending.is_empty()).then(|| self.pending.remove(0))
     }
 
@@ -117,6 +131,18 @@ impl<I: Copy + Eq, E: Copy> Clients<I, E> {
         Some(id)
     }
 
+    /// Safety commands are allowed from anyone, but can update an existing
+    /// client's reply endpoint without admitting it or extending its session.
+    pub(crate) fn update_endpoint(&mut self, identity: I, endpoint: E) -> Option<SessionId> {
+        let client = self.clients.iter_mut().find(|c| c.identity == identity)?;
+        client.endpoint = endpoint;
+        Some(client.id)
+    }
+
+    pub(crate) fn latest_observation(&self) -> Option<u64> {
+        self.clients.iter().map(|client| client.last_seen_ms).max()
+    }
+
     pub(crate) fn expire(&mut self, now_ms: u64) -> bool {
         let before = self.clients.len();
         self.clients
@@ -146,30 +172,59 @@ impl<I: Copy + Eq, E: Copy> Clients<I, E> {
         self.clients.iter()
     }
 
+    #[cfg(test)]
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Client<I, E>> {
         self.clients.iter_mut()
     }
 
     /// Round-robin across interested clients, even if the socket fills.
-    pub(crate) fn next_notification(&mut self) -> Option<(E, DccAddress)> {
+    pub(crate) fn next_notification(&mut self) -> Option<(E, LocoState)> {
         let len = self.clients.len();
         for _ in 0..len {
             let index = self.next_notification % len;
             self.next_notification = (index + 1) % len;
             let client = &mut self.clients[index];
-            if let Some(address) = client.take_pending() {
-                return Some((client.endpoint, address));
+            if let Some(state) = client.take_pending() {
+                return Some((client.endpoint, state));
             }
         }
         None
     }
 
-    pub(crate) fn changed(&mut self, address: DccAddress, sender: Option<SessionId>) {
+    pub(crate) fn changed(&mut self, state: LocoState, sender: Option<SessionId>) {
         for client in &mut self.clients {
-            if Some(client.id) != sender {
-                client.mark_changed(address);
+            if Some(client.id) == sender {
+                // The direct reply supersedes any queued older snapshot.
+                client.forget_pending(state.address);
+            } else {
+                client.mark_changed(state);
             }
         }
+    }
+    /// Replace the projection with the results of a complete scheduler refresh
+    /// and notify observers even if a known slot disappeared.
+    pub(crate) fn reconcile(
+        &mut self,
+        owners: &mut LocoOwners,
+        previous: &mut LocoSlots,
+        refreshed: LocoSlots,
+    ) {
+        for (old, current) in previous.iter().zip(refreshed.iter()) {
+            if let Some(current) = current {
+                self.changed(*current, None);
+            } else if let Some(old) = old {
+                owners.forget(old.address);
+                // Admission can only replace stopped locomotives.
+                self.changed(
+                    LocoState {
+                        speed: LogicalSpeed::zero(old.speed.format()),
+                        ..*old
+                    },
+                    None,
+                );
+            }
+        }
+        *previous = refreshed;
     }
 }
 
@@ -201,6 +256,12 @@ impl LocoOwners {
         result: LocoRequestResult,
     ) -> bool {
         let address = request.address();
+        if matches!(request, LocoRequest::EmergencyStop { .. })
+            && !matches!(result, LocoRequestResult::Updated(snapshot) if snapshot.address == address && snapshot.speed.is_zero())
+            && result != LocoRequestResult::NotFound
+        {
+            return false;
+        }
         match result {
             LocoRequestResult::Replaced { removed, .. } => self.forget(removed),
             LocoRequestResult::NotFound => {
@@ -249,7 +310,7 @@ mod tests {
     use crate::authority::policy::{
         ClientSafetyPolicy, LeaseActivity, LeaseDecision, LeaseRequest,
     };
-    use crate::dcc::{Direction, FunctionState, LocoSnapshot, LogicalSpeed, SpeedFormat};
+    use crate::dcc::{Direction, FunctionState, LocoSnapshot, SpeedFormat};
 
     fn addr(n: u8) -> DccAddress {
         DccAddress::new_short(n).unwrap()
@@ -278,6 +339,122 @@ mod tests {
             function: crate::dcc::FunctionIndex::new(0).unwrap(),
             change: crate::dcc::FunctionChange::Enable,
         }
+    }
+
+    #[test]
+    fn safety_endpoint_update_does_not_admit_or_extend_sessions() {
+        let mut clients = Clients::new();
+        let id = clients.observe(1, 1000, 7).unwrap();
+        for n in 2..=CLIENT_CAPACITY {
+            assert!(clients.observe(n, n, 8).is_some());
+        }
+        assert_eq!(clients.update_endpoint(1, 1001), Some(id));
+        assert_eq!(clients.update_endpoint(99, 9999), None);
+        assert_eq!(clients.latest_observation(), Some(8));
+        assert_eq!(clients.get_mut(id).unwrap().endpoint, 1001);
+        assert!(clients.expire(CLIENT_TIMEOUT_MS + 7));
+        assert!(!clients.is_live(id));
+    }
+
+    #[test]
+    fn rejected_emergency_stop_requires_fail_safe_but_expired_drive_does_not() {
+        let mut owners = LocoOwners::new();
+        let owner = SessionId(1);
+        let stop = LocoRequest::EmergencyStop { address: addr(4) };
+        assert!(owners.observe(
+            drive(4),
+            Some(owner),
+            LocoRequestResult::Inserted(snapshot(4))
+        ));
+        for rejection in [
+            LocoRequestResult::Expired,
+            LocoRequestResult::Rejected,
+            LocoRequestResult::Full,
+        ] {
+            assert!(!owners.observe(stop, None, rejection));
+            assert!(owners.observe(drive(4), Some(owner), rejection));
+            assert_eq!(owners.owner_of(addr(4)), Some(owner));
+        }
+        assert!(!owners.observe(stop, None, LocoRequestResult::Updated(snapshot(4))));
+        let stopped = LocoSnapshot {
+            speed: LogicalSpeed::zero(SpeedFormat::Speed128),
+            ..snapshot(4)
+        };
+        assert!(owners.observe(stop, None, LocoRequestResult::Updated(stopped)));
+        assert_eq!(owners.owner_of(addr(4)), Some(owner));
+        assert!(owners.observe(stop, None, LocoRequestResult::NotFound));
+        assert_eq!(owners.owner_of(addr(4)), None);
+    }
+
+    #[test]
+    fn pending_final_snapshot_survives_replacement_and_is_coalesced() {
+        let mut clients = Clients::new();
+        let id = clients.observe(1, 1, 0).unwrap();
+        clients.get_mut(id).unwrap().interests.all_locos = true;
+        for n in 1..=12 {
+            clients.changed(snapshot(n).into(), None);
+        }
+        let stopped = LocoState {
+            speed: LogicalSpeed::zero(SpeedFormat::Speed128),
+            ..snapshot(4).into()
+        };
+        clients.changed(stopped, None);
+        clients.changed(snapshot(13).into(), None);
+        let mut seen = Vec::<LocoState, 13>::new();
+        while let Some((_, state)) = clients.next_notification() {
+            seen.push(state).unwrap();
+        }
+        assert_eq!(seen.len(), 13);
+        assert!(seen.contains(&stopped));
+        assert!(!seen.contains(&snapshot(4).into()));
+    }
+
+    #[test]
+    fn power_refresh_publishes_zero_and_discards_obsolete_slot_responsibility() {
+        let mut clients = Clients::new();
+        let a = clients.observe(1, 1, 0).unwrap();
+        let b = clients.observe(2, 2, 0).unwrap();
+        clients.get_mut(a).unwrap().follow(addr(4));
+        clients.get_mut(b).unwrap().interests.all_locos = true;
+        let mut owners = LocoOwners::new();
+        assert!(owners.observe(drive(4), Some(a), LocoRequestResult::Inserted(snapshot(4))));
+        assert!(owners.observe(drive(6), Some(a), LocoRequestResult::Inserted(snapshot(6))));
+        let mut previous = [None; LOCO_SLOT_CAPACITY];
+        previous[0] = Some(snapshot(4).into());
+        previous[1] = Some(snapshot(6).into());
+        clients.changed(snapshot(4).into(), None);
+        let mut refreshed = [None; LOCO_SLOT_CAPACITY];
+        let stopped = LocoState {
+            speed: LogicalSpeed::zero(SpeedFormat::Speed128),
+            ..snapshot(4).into()
+        };
+        refreshed[0] = Some(stopped);
+        clients.reconcile(&mut owners, &mut previous, refreshed);
+        assert_eq!(previous, refreshed);
+        assert_eq!(owners.owner_of(addr(6)), None);
+        assert_eq!(owners.owner_of(addr(4)), Some(a));
+        assert_eq!(clients.next_notification(), Some((1, stopped)));
+        assert_eq!(clients.next_notification(), Some((2, stopped)));
+        assert!(
+            matches!(clients.next_notification(), Some((2, state)) if state.address == addr(6) && state.speed.is_zero())
+        );
+        assert!(clients.next_notification().is_none());
+    }
+
+    #[test]
+    fn direct_feedback_supersedes_older_pending_snapshot_for_sender() {
+        let mut clients = Clients::new();
+        let a = clients.observe(1, 1, 0).unwrap();
+        clients.get_mut(a).unwrap().follow(addr(4));
+        clients.changed(snapshot(4).into(), None);
+        clients.changed(
+            LocoState {
+                speed: LogicalSpeed::zero(SpeedFormat::Speed128),
+                ..snapshot(4).into()
+            },
+            Some(a),
+        );
+        assert!(clients.next_notification().is_none());
     }
 
     #[test]
@@ -318,20 +495,23 @@ mod tests {
             clients.get_mut(b).unwrap().follow(addr(n));
         }
         clients.get_mut(d).unwrap().follow(addr(2));
-        clients.changed(addr(1), Some(a));
-        clients.changed(addr(2), Some(a));
-        clients.changed(addr(2), Some(a));
+        clients.changed(snapshot(1).into(), Some(a));
+        clients.changed(snapshot(2).into(), Some(a));
+        clients.changed(snapshot(2).into(), Some(a));
         assert!(!clients.get_mut(a).unwrap().has_pending());
         assert!(!clients.get_mut(d).unwrap().has_pending());
         assert!(clients.get_mut(d).unwrap().interests.system_state);
         let subscribed = clients.get_mut(b).unwrap();
-        assert_eq!(subscribed.take_pending(), Some(addr(2)));
+        assert_eq!(
+            subscribed.take_pending().map(|state| state.address),
+            Some(addr(2))
+        );
         assert_eq!(subscribed.take_pending(), None);
         let all = clients.get_mut(c).unwrap();
-        assert_eq!(all.take_pending(), Some(addr(1)));
-        assert_eq!(all.take_pending(), Some(addr(2)));
+        assert_eq!(all.take_pending().map(|state| state.address), Some(addr(1)));
+        assert_eq!(all.take_pending().map(|state| state.address), Some(addr(2)));
         assert!(!all.has_pending());
-        clients.changed(addr(3), None);
+        clients.changed(snapshot(3).into(), None);
         clients.get_mut(c).unwrap().clear_pending();
         assert!(!clients.get_mut(c).unwrap().has_pending());
     }
@@ -345,11 +525,16 @@ mod tests {
         for client in clients.iter_mut() {
             client.interests.all_locos = true;
         }
-        clients.changed(addr(4), None);
-        clients.changed(addr(6), None);
+        clients.changed(snapshot(4).into(), None);
+        clients.changed(snapshot(6).into(), None);
         for address in [addr(4), addr(6)] {
             for n in 1..=3 {
-                assert_eq!(clients.next_notification(), Some((n, address)));
+                assert_eq!(
+                    clients
+                        .next_notification()
+                        .map(|(endpoint, state)| (endpoint, state.address)),
+                    Some((n, address))
+                );
             }
         }
         assert_eq!(clients.next_notification(), None);
@@ -376,7 +561,10 @@ mod tests {
         assert!(owners.observe(
             LocoRequest::EmergencyStop { address: addr(4) },
             None,
-            LocoRequestResult::Updated(snapshot(4))
+            LocoRequestResult::Updated(LocoSnapshot {
+                speed: LogicalSpeed::zero(SpeedFormat::Speed128),
+                ..snapshot(4)
+            })
         ));
         assert_eq!(owners.owner_of(addr(4)), Some(b));
         assert!(clients.expire(CLIENT_TIMEOUT_MS));
