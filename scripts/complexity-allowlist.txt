@@ -6,4 +6,3 @@
 # Format: "<cognitive> <file>::<function>"
 17 src/track_output.rs::cutout_timer_interrupt
 17 src/track_output.rs::cutout_timer_interrupt::<anonymous>
-16 src/dcc/scheduler/slot_manager/locomotives.rs::SlotManager::handle_loco_request

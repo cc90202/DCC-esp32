@@ -2,7 +2,8 @@
 
 use crate::authority::LeasePermit;
 use crate::dcc::scheduler::{
-    FunctionChange, LocoRequest, LocoRequestResult, LocoSnapshot, LogicalSpeed, SpeedFormat,
+    FunctionChange, FunctionIndex, LocoRequest, LocoRequestResult, LocoSnapshot, LogicalSpeed,
+    SpeedFormat,
 };
 use dcc_protocol::packet::{DccAddress, Direction};
 
@@ -135,7 +136,6 @@ impl SlotManager {
     /// [`LocoRequestResult::Full`] without mutation.
     #[must_use]
     pub(crate) fn handle_loco_request(&mut self, request: LocoRequest) -> LocoRequestResult {
-        self.claim_for_command(request);
         match request {
             LocoRequest::GetState { address } => self
                 .loco_snapshot(address)
@@ -157,7 +157,7 @@ impl SlotManager {
                 speed,
                 direction,
             } => {
-                if let Some(index) = self.slot_index(address) {
+                if let Some(index) = self.claim_for_command(address) {
                     self.update_speed_at(index, speed, direction);
                     return LocoRequestResult::Updated(self.slots[index].snapshot());
                 }
@@ -169,30 +169,7 @@ impl SlotManager {
                 address,
                 function,
                 change,
-            } => {
-                if let Some(index) = self.slot_index(address) {
-                    let slot = &mut self.slots[index];
-                    let enabled = match change {
-                        FunctionChange::Enable => true,
-                        FunctionChange::Disable => false,
-                        FunctionChange::Toggle => !slot.functions.is_enabled(function),
-                    };
-                    slot.set_function(function, enabled);
-                    return LocoRequestResult::Updated(slot.snapshot());
-                }
-
-                let mut slot = Slot::new(
-                    address,
-                    LogicalSpeed::zero(SpeedFormat::Speed28),
-                    Direction::Forward,
-                );
-                slot.dirty_speed = false;
-                slot.speed_commanded = false;
-                let enabled = !matches!(change, FunctionChange::Disable);
-                slot.set_function(function, enabled);
-                let admission = self.admit_new_slot(slot, true);
-                self.result_from_admission(admission)
-            }
+            } => self.apply_function_change(address, function, change),
             LocoRequest::EmergencyStop { address } => {
                 if !self.request_emergency_stop(address) {
                     return LocoRequestResult::NotFound;
@@ -206,17 +183,42 @@ impl SlotManager {
         }
     }
 
-    /// A loco command makes a slot created for a POM read permanent.
-    fn claim_for_command(&mut self, request: LocoRequest) {
-        let commands = matches!(
-            request,
-            LocoRequest::SetSpeed { .. }
-                | LocoRequest::SetFunction { .. }
-                | LocoRequest::EmergencyStop { .. }
-        );
-        if commands && let Some(index) = self.slot_index(request.address()) {
-            self.slots[index].pom_refresh_only = false;
+    fn apply_function_change(
+        &mut self,
+        address: DccAddress,
+        function: FunctionIndex,
+        change: FunctionChange,
+    ) -> LocoRequestResult {
+        if let Some(index) = self.claim_for_command(address) {
+            let slot = &mut self.slots[index];
+            let enabled = match change {
+                FunctionChange::Enable => true,
+                FunctionChange::Disable => false,
+                FunctionChange::Toggle => !slot.functions.is_enabled(function),
+            };
+            slot.set_function(function, enabled);
+            return LocoRequestResult::Updated(slot.snapshot());
         }
+
+        let mut slot = Slot::new(
+            address,
+            LogicalSpeed::zero(SpeedFormat::Speed28),
+            Direction::Forward,
+        );
+        slot.dirty_speed = false;
+        slot.speed_commanded = false;
+        let enabled = !matches!(change, FunctionChange::Disable);
+        slot.set_function(function, enabled);
+        let admission = self.admit_new_slot(slot, true);
+        self.result_from_admission(admission)
+    }
+
+    /// Claim a POM refresh slot before applying a command. Use the index
+    /// immediately, before any admission or removal can change the table.
+    fn claim_for_command(&mut self, address: DccAddress) -> Option<usize> {
+        let index = self.slot_index(address)?;
+        self.slots[index].pom_refresh_only = false;
+        Some(index)
     }
 
     /// Drops the slot a POM read created for `address`, unless a command
@@ -328,7 +330,7 @@ impl SlotManager {
     /// Request emergency stop for a single locomotive.
     #[must_use]
     pub(crate) fn request_emergency_stop(&mut self, address: DccAddress) -> bool {
-        let Some(index) = self.slot_index(address) else {
+        let Some(index) = self.claim_for_command(address) else {
             return false;
         };
 
