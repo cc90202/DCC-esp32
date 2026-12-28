@@ -36,8 +36,8 @@ decoder order. Identification lasts two seconds, followed by up to two
 pages of four keys for two seconds each. Non-ASCII characters appear as
 question marks in the display font. When several locomotives arrive in
 quick succession the newest summary takes the screen. A stop, fault or
-system message cancels the overlay. Repeated logons after a completed
-read do not start a second read in the same track session.
+system message cancels the overlay. A new announcement invalidates the web registration. A fresh confirmed
+registration reads advertised metadata again.
 
 ## Bench validation for issue #81
 

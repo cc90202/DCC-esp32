@@ -327,6 +327,16 @@ mod tests {
         }
     }
     #[test]
+    fn dcc_a_editor_rejects_all_mutating_requests() {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            for path in ["/dcc-a", "/dcc-a/locos", "/dcc-a/bitmaps", "/dcc-a/write"] {
+                let r = request(method, path, "X-DCC-OTA: 1\r\nContent-Length: 0\r\n");
+                assert_eq!(parse(r.as_bytes(), IP), Err(RequestError::Foreign));
+            }
+        }
+    }
+
+    #[test]
     fn realistic_browser_and_default_port() {
         let r = request(
             "POST",

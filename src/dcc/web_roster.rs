@@ -5,54 +5,70 @@ use heapless::{String, Vec};
 
 use crate::{dcc::DecoderUid, system_status::LocoInfo};
 
-type Roster = Vec<(DecoderUid, LocoInfo), 16>;
+#[derive(Clone)]
+struct Registered {
+    uid: DecoderUid,
+    info: LocoInfo,
+    icons_read: bool,
+}
+
+type Roster = Vec<Registered, 16>;
 static LOCOS: Mutex<RefCell<Roster>> = Mutex::new(RefCell::new(Vec::new()));
 
 pub(crate) fn clear() {
     critical_section::with(|cs| LOCOS.borrow_ref_mut(cs).clear());
 }
 
+/// A new announcement revokes the old registration before selection.
+pub(crate) fn forget(uid: DecoderUid) {
+    critical_section::with(|cs| LOCOS.borrow_ref_mut(cs).retain(|entry| entry.uid != uid));
+}
+
 pub(crate) fn register(uid: DecoderUid, address: u16) -> bool {
     critical_section::with(|cs| {
         let mut locos = LOCOS.borrow_ref_mut(cs);
-        if locos
-            .iter()
-            .any(|(old, item)| *old == uid && item.address == address)
-        {
-            return true;
-        }
-        locos.retain(|(old, info)| *old != uid && info.address != address);
+        locos.retain(|entry| entry.uid != uid && entry.info.address != address);
         locos
-            .push((
+            .push(Registered {
                 uid,
-                LocoInfo {
+                info: LocoInfo {
                     address,
                     ..Default::default()
                 },
-            ))
+                icons_read: false,
+            })
             .is_ok()
     })
 }
 
-pub(crate) fn observed(uid: DecoderUid, info: LocoInfo) {
+pub(crate) fn observed(uid: DecoderUid, info: LocoInfo, icons_read: bool) {
     critical_section::with(|cs| {
         let mut locos = LOCOS.borrow_ref_mut(cs);
-        if let Some((_, stored)) = locos
+        if let Some(stored) = locos
             .iter_mut()
-            .find(|(old, item)| *old == uid && item.address == info.address)
+            .find(|entry| entry.uid == uid && entry.info.address == info.address)
         {
-            *stored = info;
+            stored.info = info;
+            stored.icons_read = icons_read;
         }
     });
 }
 
-/// Compact JSON rows: stable UID, address, raw name bytes, function/code pairs.
+/// Compact JSON rows: UID, address, name bytes, function/code pairs, valid icon read.
 /// All decoder-provided bytes are hex encoded. Format outside the critical section.
 pub(crate) fn snapshot() -> Result<String<1536>, core::fmt::Error> {
     let locos = critical_section::with(|cs| LOCOS.borrow_ref(cs).clone());
     let mut json = String::new();
     json.write_char('[')?;
-    for (i, (uid, info)) in locos.iter().enumerate() {
+    for (
+        i,
+        Registered {
+            uid,
+            info,
+            icons_read,
+        },
+    ) in locos.iter().enumerate()
+    {
         if i != 0 {
             json.write_char(',')?;
         }
@@ -68,7 +84,7 @@ pub(crate) fn snapshot() -> Result<String<1536>, core::fmt::Error> {
         for (function, code) in info.icons.iter().flatten() {
             write!(json, "{function:02x}{code:02x}")?;
         }
-        json.write_str("\"]")?;
+        write!(json, "\",{icons_read}]")?;
     }
     json.write_char(']')?;
     Ok(json)
@@ -99,16 +115,23 @@ mod tests {
                     name: [0xff; 8],
                     icons: [Some((68, 206)); 8],
                 },
+                true,
             );
         }
         let full = snapshot().unwrap();
         assert_eq!(full.matches("ffffffffffffffff").count(), 16);
+        assert_eq!(full.matches(",true]").count(), 16);
         let uid = DecoderUid {
             manufacturer_id: 0xfff,
             decoder_id: 1,
         };
-        register(uid, 200);
+        // Reconfirmation invalidates the previous icon read.
+        assert!(register(uid, 1));
+        assert_eq!(snapshot().unwrap().matches(",false]").count(), 1);
+        assert!(register(uid, 200));
         assert!(snapshot().unwrap().contains("\"0fff00000001\",200"));
+        forget(uid);
+        assert!(!snapshot().unwrap().contains("0fff00000001"));
         clear();
         observed(
             uid,
@@ -116,6 +139,7 @@ mod tests {
                 address: 200,
                 ..Default::default()
             },
+            true,
         );
         assert_eq!(snapshot().unwrap().as_str(), "[]");
     }

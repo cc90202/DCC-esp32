@@ -89,6 +89,13 @@ enum Phase {
     Continue,
 }
 
+/// Result of a completed metadata read. A valid empty icon block is different
+/// from a missing, unsupported or corrupt block.
+pub(super) struct ReadResult {
+    pub(super) info: LocoInfo,
+    pub(super) icons_read: bool,
+}
+
 pub(super) struct Reader {
     pub(super) index: usize,
     space: u8,
@@ -130,7 +137,7 @@ impl Reader {
         self.phase = Phase::Start;
     }
 
-    pub(super) fn data(&mut self, command: LogonCommand, bytes: [u8; 6]) -> Option<LocoInfo> {
+    pub(super) fn data(&mut self, command: LogonCommand, bytes: [u8; 6]) -> Option<ReadResult> {
         // Legacy decoders begin sending on SELECT (§3.3). START then continues.
         self.phase = if command == LogonCommand::ReadBlock {
             Phase::Start
@@ -155,21 +162,24 @@ impl Reader {
         } else {
             return self.failed();
         }
-        self.advance()
+        self.advance(self.space == 4)
     }
     // A lost CONT cannot be replayed. Reselect the decoder from offset zero.
-    pub(super) fn failed(&mut self) -> Option<LocoInfo> {
+    pub(super) fn failed(&mut self) -> Option<ReadResult> {
         if self.retried {
-            return self.advance();
+            return self.advance(false);
         }
         self.retried = true;
         self.phase = Phase::Select;
         self.stream = Stream::default();
         None
     }
-    fn advance(&mut self) -> Option<LocoInfo> {
+    fn advance(&mut self, icons_read: bool) -> Option<ReadResult> {
         if !self.icons_pending {
-            return Some(self.info);
+            return Some(ReadResult {
+                info: self.info,
+                icons_read,
+            });
         }
         self.icons_pending = false;
         self.retried = false;
@@ -219,6 +229,35 @@ mod tests {
         }
         assert!(Stream::default().push(2, valid).is_err());
     }
+    #[test]
+    fn only_a_valid_icon_block_allows_editing_even_when_empty() {
+        let mut reader = Reader::new(0, 3, 1 << 4);
+        let empty = frames(&[])[0];
+        let result = reader.data(LogonCommand::ReadBlock, empty).unwrap();
+        assert!(result.icons_read);
+        assert!(result.info.icons.iter().all(Option::is_none));
+
+        let mut reader = Reader::new(0, 3, 1 << 4);
+        let mut corrupt = empty;
+        corrupt[1] ^= 1;
+        assert!(reader.data(LogonCommand::ReadBlock, corrupt).is_none());
+        assert!(
+            !reader
+                .data(LogonCommand::ReadBlock, corrupt)
+                .unwrap()
+                .icons_read
+        );
+
+        let mut reader = Reader::new(0, 3, 1 << 2);
+        let name_only = [0, crc8_seeded(2, &[0]), 0, 0, 0, 0];
+        assert!(
+            !reader
+                .data(LogonCommand::ReadBlock, name_only)
+                .unwrap()
+                .icons_read
+        );
+    }
+
     #[test]
     fn icons_use_seven_bit_groups_and_skip_unknown_codes() {
         let icons = decode_icons(&[0, 0, 1, 1, 2, 0xce, 1, 3, 0xe0, 1, 4, 0x80, 1, 5, 7]).unwrap();

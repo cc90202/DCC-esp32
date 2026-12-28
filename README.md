@@ -100,9 +100,19 @@ and remaining compatibility checks.
 Open `http://<station-address>/dcc-a` on the station's Wi-Fi network to
 select a registered decoder and prepare function icon assignments. The page
 shows the short name and up to eight icons reported by the background reader.
-Other assignments are labelled “Non letta”. The picker covers 143 TN-218
+Editing is enabled only after a valid icon block has been read, including an
+empty block. Other assignments are labelled “Non letta”. The picker covers 143 TN-218
 icons and F0–F68. **Salva bozza** saves only your edits in this browser,
 keyed by decoder UID. Decoder writes and readback are tracked in #95.
+
+The future write operation must be enforced by the scheduler. Require a
+passed compatibility probe, a currently assigned DCC-A UID, a successful
+fresh read of the complete icon data space and a positive RailCom response
+to SELECT WriteBlock for that UID before sending any SET_DATA packet.
+Abort on missing or invalid acknowledgement, power loss or loss of the
+decoder selection. Never fall back to conventional CV writes. Report success
+only after SET_DATA_END confirms completion and the readback matches.
+Test with conventional and DCC-A decoders on the same powered track.
 
 ## Hardware documentation
 

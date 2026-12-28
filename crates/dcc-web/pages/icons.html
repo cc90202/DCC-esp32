@@ -132,13 +132,18 @@ function shortName(hex) {
 function select(id) {
   uid = id;
   const row = locos.get(id);
+  dirty = false;
+  byId('editor').hidden = row[4] !== true;
+  if (row[4] !== true) {
+    message('Icone non disponibili per questa locomotiva. Premi Rileggi per verificare.');
+    return;
+  }
   byId('short-name').value = shortName(row[2]) || 'Non letto';
   known = new Map();
   for (let i = 0; i < row[3].length; i += 4) {
     known.set(parseInt(row[3].slice(i, i + 2), 16), parseInt(row[3].slice(i + 2, i + 4), 16));
   }
   draft = {};
-  dirty = false;
   message('');
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey()) || '{}');

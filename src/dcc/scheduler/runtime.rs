@@ -304,8 +304,12 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
                     .ok();
             }
         }
-        Some(LogonEvent::Metadata(uid, info)) => {
-            crate::dcc::web_roster::observed(uid, info);
+        Some(LogonEvent::Metadata {
+            uid,
+            info,
+            icons_read,
+        }) => {
+            crate::dcc::web_roster::observed(uid, info, icons_read);
             if info.name[0] != 0 || info.icons[0].is_some() {
                 display.try_send(DisplayEvent::LocoInfo(info)).ok();
             }

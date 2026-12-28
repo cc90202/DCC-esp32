@@ -257,6 +257,10 @@ impl SchedulerCore {
         if !self.probe.passed() {
             return None;
         }
+        #[cfg(target_arch = "riscv32")]
+        if let super::LogonAnswer::Announced(uid) = answer {
+            crate::dcc::web_roster::forget(uid);
+        }
         let slots = &self.slots;
         self.logon
             .on_answer(answer, now, |address| slots.has_slot(address))

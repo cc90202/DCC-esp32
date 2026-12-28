@@ -107,7 +107,11 @@ const SELECT_SHORT_INFO: u8 = 0xff;
 /// A change in the decoder table worth telling the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LogonEvent {
-    Metadata(DecoderUid, LocoInfo),
+    Metadata {
+        uid: DecoderUid,
+        info: LocoInfo,
+        icons_read: bool,
+    },
     /// The decoder now answers to `address`, which differs from `wanted`
     /// when that one was taken. `late` when it came well after the track was
     /// powered: a locomotive just put on the rails.
@@ -328,9 +332,13 @@ impl LogonTable {
             }
             LogonAnswer::Data(command, bytes) => {
                 let entry = self.take_answered(command)?;
-                let info = self.reader.as_mut()?.data(command, bytes)?;
+                let result = self.reader.as_mut()?.data(command, bytes)?;
                 self.reader = None;
-                Some(LogonEvent::Metadata(self.entries[entry].uid, info))
+                Some(LogonEvent::Metadata {
+                    uid: self.entries[entry].uid,
+                    info: result.info,
+                    icons_read: result.icons_read,
+                })
             }
             LogonAnswer::Confirmed => {
                 let entry = self.take_answered(LogonCommand::Assign)?;
@@ -556,6 +564,7 @@ impl LogonTable {
             // tried at once.
             if matches!(entry.stage, Stage::Assigned | Stage::Away) {
                 entry.stage = Stage::Selecting;
+                entry.read_started = false;
                 entry.attempts_left = ATTEMPTS;
             }
             entry.rest_until = None;
@@ -604,9 +613,13 @@ impl LogonTable {
         now: Instant,
     ) -> Option<LogonEvent> {
         if matches!(command, LogonCommand::ReadBlock | LogonCommand::GetData) {
-            let info = self.reader.as_mut()?.failed()?;
+            let result = self.reader.as_mut()?.failed()?;
             self.reader = None;
-            return Some(LogonEvent::Metadata(self.entries[entry].uid, info));
+            return Some(LogonEvent::Metadata {
+                uid: self.entries[entry].uid,
+                info: result.info,
+                icons_read: result.icons_read,
+            });
         }
         let entry = &mut self.entries[entry];
         entry.attempts_left = entry.attempts_left.saturating_sub(1);
@@ -726,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_loco_gets_name_and_icons_once_even_with_legacy_select() {
+    fn registered_loco_gets_name_and_icons_even_with_legacy_select() {
         let mut table = LogonTable::new(STATION, 0);
         let answer = |table: &mut LogonTable, a| table.on_answer(a, START, nothing_driven);
         answer(&mut table, LogonAnswer::Announced(uid(1)));
@@ -759,10 +772,15 @@ mod tests {
         answer(&mut table, LogonAnswer::Data(LogonCommand::ReadBlock, data));
         assert_eq!(send(&mut table), Some(DccPacket::GetData { start: true }));
         let crc = dcc_protocol::logon::crc8_seeded(4, &data);
-        let Some(LogonEvent::Metadata(_, info)) = answer(
+        let Some(LogonEvent::Metadata {
+            info,
+            icons_read: true,
+            ..
+        }) = answer(
             &mut table,
             LogonAnswer::Data(LogonCommand::GetData, [crc, 0, 0, 0, 0, 0]),
-        ) else {
+        )
+        else {
             panic!("missing metadata")
         };
         assert_eq!(info.address, 3);
@@ -798,7 +816,11 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Some(LogonEvent::Metadata(_, LocoInfo { address: 3, .. }))
+            Some(LogonEvent::Metadata {
+                info: LocoInfo { address: 3, .. },
+                icons_read: false,
+                ..
+            })
         ));
         assert_eq!(send(&mut table), None);
         assert_eq!(table.entries[0].stage, Stage::Assigned);
