@@ -394,6 +394,7 @@ name = "dcc-ota"
 version = "0.1.0"
 dependencies = [
  "dcc-ota-format",
+ "dcc-web",
  "ed25519-dalek",
  "embedded-storage",
  "heapless 0.9.4",
@@ -420,11 +421,16 @@ dependencies = [
 name = "dcc-provisioning"
 version = "0.1.0"
 dependencies = [
+ "dcc-web",
  "defmt 1.1.1",
  "embedded-storage",
  "heapless 0.9.4",
  "smoltcp",
 ]
+
+[[package]]
+name = "dcc-web"
+version = "0.1.0"
 
 [[package]]
 name = "defmt"

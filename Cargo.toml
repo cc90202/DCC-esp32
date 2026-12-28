@@ -6,7 +6,7 @@ rust-version.workspace = true
 version                = "1.3.0"
 
 [workspace]
-members         = [".", "crates/dcc-ota", "crates/dcc-ota-format", "crates/dcc-protocol", "crates/dcc-provisioning", "crates/z21", "tools/ota-pack"]
+members         = [".", "crates/dcc-ota", "crates/dcc-ota-format", "crates/dcc-protocol", "crates/dcc-provisioning", "crates/dcc-web", "crates/z21", "tools/ota-pack"]
 default-members = ["."]
 resolver        = "3"
 
@@ -24,6 +24,7 @@ dcc-ota          = { path = "crates/dcc-ota" }
 dcc-ota-format   = { path = "crates/dcc-ota-format" }
 dcc-protocol     = { path = "crates/dcc-protocol" }
 dcc-provisioning = { path = "crates/dcc-provisioning" }
+dcc-web          = { path = "crates/dcc-web" }
 defmt            = "1.0.1"
 ed25519-dalek    = { version = "3.0", default-features = false }
 embedded-storage = "0.3.1"

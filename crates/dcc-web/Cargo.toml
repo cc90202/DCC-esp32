@@ -1,0 +1,10 @@
+[package]
+name = "dcc-web"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Self-contained browser pages for the DCC command station."
+
+[lints]
+workspace = true
