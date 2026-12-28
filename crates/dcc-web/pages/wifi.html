@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Configura WiFi DCC</title>
+<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="wifi.css">
+</head>
+<body>
+<main>
+<span class="badge">DCC Setup</span>
+<h1>Configura WiFi DCC</h1>
+<p>Inserisci le credenziali della rete WiFi. La centrale salva i dati in flash e li usera' al prossimo avvio.</p>
+<form method="post" action="/save">
+<label for="ssid">Nome rete WiFi</label>
+<input id="ssid" name="ssid" autocomplete="off" maxlength="32" required>
+<label for="password">Password</label>
+<div class="password"><input id="password" name="password" type="password" minlength="8" maxlength="63" required><button type="button" onclick="const p=document.getElementById('password');p.type=p.type==='password'?'text':'password'">Mostra</button></div>
+<button class="submit" type="submit">Salva e riavvia</button>
+</form>
+<p class="note">Durante questa modalita' i treni restano fermi: DCC, RailCom e Z21 non sono avviati.</p>
+</main>
+</body>
+</html>

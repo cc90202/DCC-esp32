@@ -8,4 +8,4 @@
 mod contract;
 
 /// The upload page, served as-is.
-pub const PAGE: &str = include_str!("page.html");
+pub use dcc_web::UPDATE_PAGE as PAGE;

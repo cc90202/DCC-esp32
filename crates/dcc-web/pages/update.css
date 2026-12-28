@@ -1,0 +1,72 @@
+h1 {
+  font-size: clamp(30px,8vw,42px);
+  line-height: 1.05;
+}
+
+p {
+  line-height: 1.5;
+}
+
+label {
+  margin: 20px 0 8px;
+}
+
+button {
+  font: 700 17px Georgia,serif;
+  padding: 15px;
+  border-radius: 16px;
+  border: 0;
+  background: var(--accent);
+  color: white;
+  margin-top: 16px;
+  width: 100%;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+button.secondary {
+  background: var(--accent2);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.message {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg);
+  border-left: 4px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.message.error {
+  background: #fff1ee;
+  border-color: var(--bad);
+  color: #6e1616;
+}
+
+.note {
+  font-size: 14px;
+}
+
+progress {
+  width: 100%;
+  height: 22px;
+  accent-color: var(--accent);
+}
+
+[hidden] {
+  display: none!important;
+}
+
+#device,#flash {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}

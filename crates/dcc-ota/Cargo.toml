@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 dcc-ota-format   = { workspace = true }
+dcc-web          = { workspace = true }
 ed25519-dalek    = { workspace = true }
 embedded-storage = { workspace = true }
 heapless         = { workspace = true }

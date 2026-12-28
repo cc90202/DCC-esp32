@@ -199,6 +199,12 @@ jobs:
         with:
           node-version: 22.21.0
 
+      - name: Web styles
+        working-directory: crates/dcc-web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run lint
+
       - name: Install prebuilt analysis tools
         uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
