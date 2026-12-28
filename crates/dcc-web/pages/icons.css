@@ -121,6 +121,29 @@ canvas {
   text-underline-offset: 3px;
 }
 
+#verify {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#verify:enabled {
+  background: #e9f4ed;
+  border-color: #93bba9;
+  color: #12563d;
+}
+
+#verify:hover:enabled {
+  border-color: #12563d;
+}
+
+#verify-result:empty {
+  display: none;
+}
+
+#verify-result.ready {
+  color: #12563d;
+}
+
 .actions {
   margin-top: 16px;
 }

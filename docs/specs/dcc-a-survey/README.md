@@ -55,3 +55,25 @@ original settings and record its firmware revision and factory mapping.
    six seconds and immediate interruption by an emergency stop.
 4. Verify duplicate suppression within a session and a fresh read after
    cycling track power. Test a decoder without block support as a control.
+
+
+## Preventive write check for issue #95
+
+With the track powered and the decoder registered, select the locomotive in
+the web page and press **Verifica scrittura**. The scheduler requires the
+compatibility probe, a currently assigned UID and a successful fresh read
+of data space 4 (an empty icon block is valid). It sends SELECT WriteBlock
+with a nonzero announced size and accepts only a full RailCom acknowledgement.
+SET_DATA_END closes the incomplete transfer; the expected reply reports
+zero received bytes. No SET_DATA is sent.
+
+Bench validation remains outstanding. Record the original icon block and
+CV settings. Verify positive, NACK, silence, disconnected-decoder and
+mixed DCC/DCC-A outcomes. Reread the block and verify it is unchanged.
+The actual write operation will repeat all admission checks independently.
+
+The largest packet is now 13 bytes. Its RMT tail occupies 118 entries;
+the 20-entry preamble and two cutout entries occupy a total of 140 of 144
+entries. The two shared packet slots and idle buffer require 216 additional
+bytes. Future 15-byte SET_DATA packets will require a separate RMT layout
+review.

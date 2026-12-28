@@ -279,6 +279,10 @@ pub enum LogonAnswer {
     WantsAddress(DccAddress, u8),
     /// All eight symbols acknowledged SELECT + ReadBlock.
     BlockAck,
+    /// All eight symbols acknowledged SELECT + WriteBlock.
+    WriteAck,
+    /// All eight symbols rejected SELECT + WriteBlock.
+    WriteNack,
     /// Payload from both RailCom channels, before block CRC validation.
     Data(LogonCommand, [u8; 6]),
     /// The decoder confirmed the address it was assigned.

@@ -198,7 +198,11 @@ impl SchedulerCore {
         crate::dcc::web_roster::clear();
         self.track_was_cut = true;
         #[cfg(feature = "dcc-a")]
-        self.probe.power_off();
+        {
+            self.logon.suspend();
+            self.slots.discard_write_check_packet();
+            self.probe.power_off();
+        }
         self.cutout_holdoff_until = None;
         self.cut_wait_since = None;
     }
@@ -274,6 +278,34 @@ impl SchedulerCore {
         status
     }
 
+    #[cfg(feature = "dcc-a")]
+    pub(super) fn start_write_check(
+        &mut self,
+        request: crate::dcc::write_check::Request,
+        now: Instant,
+    ) -> Result<(), crate::dcc::write_check::Result> {
+        if self.track_was_cut
+            || self.slots.is_paused()
+            || self.cutouts_held_off(now)
+            || !self.probe.passed()
+        {
+            return Err(crate::dcc::write_check::Result::Unavailable);
+        }
+        self.logon.start_check(request, now)
+    }
+
+    #[cfg(all(feature = "dcc-a", target_arch = "riscv32"))]
+    pub(super) fn authorize_write_check_packet(&mut self, packet: DccPacket, now: Instant) -> bool {
+        self.logon.authorize_check_packet(packet, now)
+    }
+
+    #[cfg(feature = "dcc-a")]
+    pub(super) fn take_write_check_result(
+        &mut self,
+    ) -> Option<(u32, crate::dcc::write_check::Result)> {
+        self.logon.take_check_result()
+    }
+
     /// Give the decoder table its turn: close an answer that never came,
     /// then queue the next logon packet once the last one is gone.
     ///
@@ -284,6 +316,7 @@ impl SchedulerCore {
     pub(super) fn advance_logon(&mut self, now: Instant) -> Option<LogonEvent> {
         if self.slots.is_paused() || self.cutouts_held_off(now) {
             self.logon.suspend();
+            self.slots.discard_write_check_packet();
             return None;
         }
         #[cfg(target_arch = "riscv32")]
@@ -853,6 +886,42 @@ mod tests {
                     late: false,
                 })
             );
+        }
+
+        #[test]
+        fn write_check_requires_compatible_track_and_registered_uid() {
+            use crate::dcc::write_check::{Request, Result as CheckResult};
+            let request = Request {
+                id: 1,
+                uid: UID,
+                deadline: NOW + Duration::from_secs(8),
+            };
+            assert_eq!(
+                SchedulerCore::new().start_write_check(request, NOW),
+                Err(CheckResult::Unavailable)
+            );
+            let mut core = compatible_track();
+            core.logon.start_session(NOW);
+            assert_eq!(
+                core.start_write_check(request, NOW),
+                Err(CheckResult::Unavailable)
+            );
+            answer(&mut core, LogonAnswer::Announced(UID));
+            while emit(&mut core).packet != SELECT {}
+            answer(&mut core, LogonAnswer::WantsAddress(address(), 0));
+            while !matches!(emit(&mut core).packet, DccPacket::LogonAssign { .. }) {}
+            answer(&mut core, LogonAnswer::Confirmed);
+            assert_eq!(
+                core.start_write_check(request, NOW),
+                Err(CheckResult::Unavailable)
+            );
+            assert_eq!(core.take_write_check_result(), None);
+            for _ in 0..10 {
+                assert!(!matches!(
+                    emit(&mut core).packet,
+                    DccPacket::WriteBlock { .. } | DccPacket::SetDataEnd
+                ));
+            }
         }
 
         #[test]

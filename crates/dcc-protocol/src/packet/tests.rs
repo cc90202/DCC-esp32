@@ -67,6 +67,8 @@ fn variant_name(packet: DccPacket) -> &'static str {
         DccPacket::GetDataStart(_) => "GetDataStart",
         DccPacket::ReadBlock { .. } => "ReadBlock",
         DccPacket::GetData { .. } => "GetData",
+        DccPacket::WriteBlock { .. } => "WriteBlock",
+        DccPacket::SetDataEnd => "SetDataEnd",
         DccPacket::LogonSelect { .. } => "LogonSelect",
         DccPacket::LogonAssign { .. } => "LogonAssign",
         DccPacket::ServiceModeVerifyByte { .. } => "ServiceModeVerifyByte",
@@ -104,6 +106,13 @@ fn every_packet_variant_fits_the_declared_byte_capacity() {
             space: 4,
         },
         DccPacket::GetData { start: false },
+        DccPacket::WriteBlock {
+            manufacturer_id: 0xabc,
+            decoder_id: 123,
+            space: 4,
+            size: 2,
+        },
+        DccPacket::SetDataEnd,
         DccPacket::Idle,
         DccPacket::Reset,
         DccPacket::Speed28 {
@@ -171,10 +180,11 @@ fn every_packet_variant_fits_the_declared_byte_capacity() {
         );
     }
 
-    let longest = DccPacket::LogonAssign {
+    let longest = DccPacket::WriteBlock {
         manufacturer_id: u16::MAX,
         decoder_id: u32::MAX,
-        address: long_address,
+        space: 4,
+        size: u16::MAX,
     };
     assert_eq!(
         longest.to_bytes().len(),
@@ -670,4 +680,25 @@ fn addressed_block_read_is_distinct_from_the_compatibility_probe() {
         assert_eq!(packet.probe_id(), None);
         assert_eq!(packet.logon_command(), LogonCommand::GetData);
     }
+}
+
+#[test]
+fn write_block_and_end_follow_rcn_218_annex_f() {
+    let packet = DccPacket::WriteBlock {
+        manufacturer_id: 0x00d,
+        decoder_id: 0xaffe_d00f,
+        space: 5,
+        size: 12,
+    };
+    let bytes = packet.to_bytes();
+    assert_eq!(
+        &bytes[..11],
+        &[0xfe, 0xd0, 0x0d, 0xaf, 0xfe, 0xd0, 0x0f, 0xfc, 0x05, 0, 12]
+    );
+    assert_eq!(crate::logon::crc8_dallas_maxim(&bytes[..12]), 0);
+    assert_eq!(bytes.iter().fold(0, |sum, byte| sum ^ byte), 0);
+    assert_eq!(
+        DccPacket::SetDataEnd.to_bytes().as_slice(),
+        &[0xfe, 3, 0xfd]
+    );
 }

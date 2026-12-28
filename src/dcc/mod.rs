@@ -40,6 +40,8 @@ pub(crate) mod scheduler;
 pub(crate) mod timing;
 #[cfg(all(feature = "dcc-a", any(test, target_arch = "riscv32")))]
 pub(crate) mod web_roster;
+#[cfg(all(feature = "dcc-a", any(test, target_arch = "riscv32")))]
+pub(crate) mod write_check;
 
 #[cfg(test)]
 pub(crate) use dcc_protocol::validator;

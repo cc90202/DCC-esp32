@@ -73,7 +73,9 @@ pub async fn packet_scheduler_task(
             scheduled,
             Instant::now(),
         ) else {
-            defmt::warn!("scheduler: discarded stale POM before emission");
+            defmt::warn!(
+                "scheduler: discarded stale programming or verification packet before emission"
+            );
             continue;
         };
 
@@ -122,6 +124,10 @@ fn prepare_frame(
     scheduled: ScheduledPacket,
     now: Instant,
 ) -> Option<DccFrame> {
+    #[cfg(feature = "dcc-a")]
+    if !core.authorize_write_check_packet(scheduled.packet, now) {
+        return None;
+    }
     let (packet, allowed) = discovery.plan_packet(
         scheduled.packet,
         scheduled.class,
@@ -249,6 +255,14 @@ impl LogonDisplay {
 
     /// Gives the decoder table its turn and passes on what changed.
     fn turn(&mut self, core: &mut SchedulerCore, display: DisplaySender, now: Instant) {
+        if let Some((id, result)) = core.take_write_check_result() {
+            crate::dcc::write_check::complete(id, result);
+        }
+        if let Some(request) = crate::dcc::write_check::take_request()
+            && let Err(result) = core.start_write_check(request, now)
+        {
+            crate::dcc::write_check::complete(request.id, result);
+        }
         report_logon_event(core.advance_logon(now), display);
         if now < self.next_look {
             return;

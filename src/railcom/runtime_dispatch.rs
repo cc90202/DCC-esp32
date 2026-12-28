@@ -82,6 +82,8 @@ fn dispatch_logon_response(
 ) {
     let answer = match response {
         RailcomLogonResponse::BlockAck => LogonAnswer::BlockAck,
+        RailcomLogonResponse::WriteAck => LogonAnswer::WriteAck,
+        RailcomLogonResponse::WriteNack => LogonAnswer::WriteNack,
         RailcomLogonResponse::Data(command, data) => LogonAnswer::Data(command, data),
         RailcomLogonResponse::DecoderId(logon_id) => LogonAnswer::Announced(DecoderUid {
             manufacturer_id: logon_id.manufacturer_id,
@@ -132,7 +134,9 @@ fn report_unreadable_logon_answer(
             LogonCommand::Select
             | LogonCommand::Assign
             | LogonCommand::ReadBlock
-            | LogonCommand::GetData,
+            | LogonCommand::GetData
+            | LogonCommand::WriteBlock
+            | LogonCommand::SetDataEnd,
             None | Some(Err(_)),
         ) => LogonAnswer::Unanswered(command),
         (LogonCommand::Enable, Some(Err(error))) if error.is_logon_collision() => {
