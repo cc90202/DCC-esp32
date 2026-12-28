@@ -23,12 +23,13 @@ fn main() -> io::Result<()> {
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
     for page in ["wifi", "update", "invalid", "saved", "save-error"] {
         let html = fs::read_to_string(format!("pages/{page}.html"))?;
+        let html = inline_stylesheet(&html, "common.css")?;
         let html = if matches!(page, "wifi" | "update") {
-            inline_stylesheet(&html, "common.css")?
+            let html = inline_stylesheet(&html, "forms.css")?;
+            inline_stylesheet(&html, &format!("{page}.css"))?
         } else {
             html
         };
-        let html = inline_stylesheet(&html, &format!("{page}.css"))?;
         fs::write(out.join(format!("{page}.html")), html)?;
     }
     Ok(())

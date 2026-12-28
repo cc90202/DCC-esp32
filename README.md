@@ -186,7 +186,10 @@ comes in a signed file with the `.dccfw` extension.
 
 Download the `.dccfw` file to a folder on the PC. Turn the track off from
 Z21. Open `http://<station-address>/update` in the browser; the station
-address is shown on the display. Upload the file from the web page.
+address is shown on the display. Check the track status with **Verifica binario**.
+On a computer, select the file and press **Aggiorna**. The phone layout shows
+the installed version and track status. The progress bar measures the transfer
+from the browser. Wait for the station to confirm the installed version.
 
 Before writing the file to memory, the station checks its signature, hash,
 chip, flash layout and project name. It also checks that the file's version

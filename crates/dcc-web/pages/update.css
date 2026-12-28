@@ -1,72 +1,112 @@
-h1 {
-  font-size: clamp(30px,8vw,42px);
-  line-height: 1.05;
+.facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
-p {
-  line-height: 1.5;
+.fact {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--backdrop);
 }
 
-label {
-  margin: 20px 0 8px;
+.fact span {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
 }
 
-button {
-  font: 700 17px Georgia,serif;
-  padding: 15px;
-  border-radius: 16px;
-  border: 0;
-  background: var(--accent);
-  color: white;
-  margin-top: 16px;
+#track.ready {
+  color: #12563d;
+}
+
+#retry {
   width: 100%;
+  margin-top: 12px;
+}
+
+.file-label {
+  position: relative;
+  text-align: center;
+  padding: 20px 12px;
+  margin: 12px 0;
+  border: 1px dashed #888;
+  border-radius: 10px;
   cursor: pointer;
 }
 
-button:disabled {
-  opacity: .5;
-  cursor: not-allowed;
+.file-label input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 
-button.secondary {
-  background: var(--accent2);
-  color: var(--ink);
+.file-label:focus-within {
+  outline: 2px solid var(--ink);
 }
 
-:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 4px;
+#candidate {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
 }
 
-.message {
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--bg);
-  border-left: 4px solid var(--accent);
-  overflow-wrap: anywhere;
-}
-
-.message.error {
-  background: #fff1ee;
-  border-color: var(--bad);
-  color: #6e1616;
-}
-
-.note {
-  font-size: 14px;
+.progress-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 16px;
 }
 
 progress {
   width: 100%;
-  height: 22px;
-  accent-color: var(--accent);
+  height: 12px;
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: var(--line);
+  accent-color: var(--ink);
 }
 
-[hidden] {
-  display: none!important;
+progress::-webkit-progress-bar {
+  background: var(--line);
+  border-radius: 6px;
 }
 
-#device,#flash {
-  font-size: 14px;
-  overflow-wrap: anywhere;
+progress::-webkit-progress-value {
+  background: var(--ink);
+  border-radius: 6px;
+}
+
+progress::-moz-progress-bar {
+  background: var(--ink);
+  border-radius: 6px;
+}
+
+.message:empty {
+  display: none;
+}
+
+.error {
+  border-left: 3px solid var(--ink);
+}
+
+#flash {
+  font-size: 13px;
+}
+
+#mobile-note {
+  display: none;
+}
+
+@media (pointer: coarse) and (width <= 900px) and (height <= 550px), (pointer: coarse) and (width <= 600px) {
+  #upload, .progress-heading, #progress {
+    display: none;
+  }
+
+  #mobile-note {
+    display: block;
+  }
 }

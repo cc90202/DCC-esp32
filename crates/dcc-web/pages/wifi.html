@@ -2,24 +2,38 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Configura WiFi DCC</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configura Wi-Fi</title>
 <link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="forms.css">
 <link rel="stylesheet" href="wifi.css">
 </head>
 <body>
 <main>
-<span class="badge">DCC Setup</span>
-<h1>Configura WiFi DCC</h1>
-<p>Inserisci le credenziali della rete WiFi. La centrale salva i dati in flash e li usera' al prossimo avvio.</p>
+<header><h1>Configura Wi-Fi</h1><p>Collega la centrale alla tua rete di casa.</p></header>
 <form method="post" action="/save">
-<label for="ssid">Nome rete WiFi</label>
+<div class="field">
+<label for="ssid">Nome rete Wi-Fi</label>
 <input id="ssid" name="ssid" autocomplete="off" maxlength="32" required>
+</div>
+<div class="field">
 <label for="password">Password</label>
-<div class="password"><input id="password" name="password" type="password" minlength="8" maxlength="63" required><button type="button" onclick="const p=document.getElementById('password');p.type=p.type==='password'?'text':'password'">Mostra</button></div>
-<button class="submit" type="submit">Salva e riavvia</button>
+<div class="password">
+<input id="password" name="password" type="password" minlength="8" maxlength="63" autocomplete="off" required>
+<button type="button" id="toggle">Mostra</button>
+</div>
+</div>
+<button class="submit">Salva e riavvia</button>
 </form>
-<p class="note">Durante questa modalita' i treni restano fermi: DCC, RailCom e Z21 non sono avviati.</p>
+<p class="note">Durante la configurazione i treni restano fermi.</p>
 </main>
+<script>
+const password = document.querySelector('#password');
+const toggle = document.querySelector('#toggle');
+toggle.onclick = () => {
+  password.type = password.type === 'password' ? 'text' : 'password';
+  toggle.textContent = password.type === 'password' ? 'Mostra' : 'Nascondi';
+};
+</script>
 </body>
 </html>
