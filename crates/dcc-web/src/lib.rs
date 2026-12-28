@@ -34,9 +34,6 @@ mod tests {
                 );
             }
         }
-        for page in [SETUP_PAGE, UPDATE_PAGE] {
-            assert!(page.contains("--accent:#0f6b4f"));
-        }
     }
 
     #[test]

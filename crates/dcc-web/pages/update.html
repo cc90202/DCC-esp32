@@ -6,26 +6,29 @@
 <link rel="icon" href="data:,">
 <title>Aggiorna firmware DCC</title>
 <link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="forms.css">
 <link rel="stylesheet" href="update.css">
 </head>
 <body>
 <main>
-<span class="badge">DCC · Firmware</span>
-<h1>Aggiorna la centrale</h1>
-<p>Scegli una release firmata <strong>.dccfw</strong>. Prima spegni il binario dall’app Z21 o con Stop. Non togliere alimentazione durante l’aggiornamento.</p>
-<p id="device">Connessione alla centrale…</p>
-<label for="file">File firmware .dccfw</label>
+<header><h1>Aggiorna la centrale</h1><p>Installa una nuova versione del firmware.</p></header>
+<div class="facts">
+<div class="fact"><span>Versione installata</span><strong id="version">—</strong></div>
+<div class="fact"><span>Binario</span><strong id="track">Da verificare</strong></div>
+</div>
+<button id="retry">Verifica binario</button>
+<p id="message" class="message" role="status">Lettura dello stato…</p>
+<div id="upload">
+<label class="file-label">Seleziona un file firmware
 <input id="file" type="file" accept=".dccfw" aria-describedby="candidate safety">
-<p id="candidate">Nessun file scelto.</p>
-<button id="update" disabled>Aggiorna</button>
-<button id="retry" class="secondary" hidden>Riprova i controlli</button>
-<section aria-label="Avanzamento aggiornamento">
-<p id="message" class="message" role="status" aria-live="polite" aria-atomic="true">Lettura dello stato…</p>
-<label id="progress-label" for="progress" hidden>Invio dal browser (non conferma installazione)</label>
-<progress id="progress" max="100" value="0" hidden></progress>
+<span id="candidate">Formato .dccfw</span></label>
+<button id="update" class="submit" disabled>Aggiorna</button>
+</div>
+<p id="mobile-note">Per aggiornare la centrale, apri questa pagina da un computer.</p>
+<div class="progress-heading"><label for="progress">Invio dal browser</label><span id="percent">0%</span></div>
+<progress id="progress" max="100" value="0"></progress>
 <p id="flash" aria-live="polite"></p>
-</section>
-<p id="safety" class="note">Il binario resta spento anche dopo il riavvio. Per ripartire serve una nuova azione Resume/Z21. Stessa versione e downgrade non sono consentiti.</p>
+<p id="safety" class="note">Non togliere alimentazione durante l’aggiornamento. Dopo il riavvio il binario resta spento finché lo riaccendi dall’app Z21.</p>
 </main>
 <script>
 'use strict';
@@ -61,7 +64,7 @@ function say(text, bad = false) { $('message').textContent = text; $('message').
 function codeOf(data) { return typeof data.error === 'string' ? data.error : (data.code || 'bad_package'); }
 function explain(code) { return errors[code] || 'Errore di comunicazione. Controlla la centrale e riprova.'; }
 function blocked(s) {
- if (s.track_enabled) return 'track_on';
+ if (s.track_enabled !== false) return 'track_on';
  if (s.pending) return 'pending_verify';
  if (!s.ota_available) return 'ota_unavailable';
  if (s.uploading) return 'busy';
@@ -79,7 +82,9 @@ function trialText(s) {
 }
 function device(s) {
  status = s;
- $('device').textContent = 'Versione ' + s.version + ' · Slot ' + s.slot + ' · Binario ' + (s.track_enabled ? 'acceso' : 'spento') + (s.pending ? ' · In prova' : '') + ' · Avvio ' + s.boot_id + ' · Uptime ' + s.uptime;
+ $('version').textContent = s.version;
+ $('track').textContent = s.track_enabled === false ? 'Spento' : s.track_enabled === true ? 'Acceso' : 'Da verificare';
+ $('track').classList.toggle('ready', s.track_enabled === false);
  controls();
 }
 async function jsonRequest(path, options = {}) {
@@ -95,6 +100,8 @@ async function jsonRequest(path, options = {}) {
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Every GET completes (or aborts) before the next: never an overlapping interval.
 async function readStatus() {
+ $('track').textContent = 'Da verificare';
+ $('track').classList.remove('ready');
  for (let i = 0; i < 3; i++) {
   try { return await jsonRequest('/update/status'); }
   catch (e) { if (i === 2) throw e; await pause(1000); }
@@ -102,12 +109,12 @@ async function readStatus() {
 }
 async function precheck() {
  if (busy) return;
- busy = true; checked = false; controls(); $('retry').hidden = true;
+ busy = true; checked = false; controls();
  try {
   device(await readStatus());
   const reason = blocked(status);
   if (reason) throw new Error(explain(reason));
-  if (!selected) { say('Pronto: binario spento. Scegli un file .dccfw.'); return; }
+  if (!selected) { say(''); return; }
   say('Controlli preliminari della firma e della versione…');
   if (selected.size < 4352 || selected.size > 256 + 0x300000) throw new Error(explain(selected.size > 256 + 0x300000 ? 'too_large' : 'bad_package'));
   const header = await selected.slice(0, 256).arrayBuffer();
@@ -121,8 +128,12 @@ async function precheck() {
   await pause(1000);
   checked = true;
   say('Controlli preliminari superati. Binario spento: pronto per aggiornare alla versione ' + expectedVersion + '.');
- } catch (e) { say(e.message, true); $('retry').hidden = false; }
+ } catch (e) { say(e.message, true); }
  finally { busy = false; controls(); }
+}
+function progress(value) {
+ $('progress').value = value;
+ $('percent').textContent = value + '%';
 }
 function sendFile(file) {
  return new Promise((resolve, reject) => {
@@ -132,7 +143,7 @@ function sendFile(file) {
    if (sent) return;
    sent = true;
    completedAt = Date.now();
-   $('progress').value = 100;
+   progress(100);
    say('Invio 100% — Verifica della memoria. Non è ancora una conferma di installazione.');
   };
   xhr.open('POST', '/update'); xhr.timeout = 300000;
@@ -141,7 +152,7 @@ function sendFile(file) {
   xhr.upload.onprogress = e => {
    if (!e.lengthComputable) return;
    const percent = Math.min(100, Math.floor(e.loaded * 100 / e.total));
-   $('progress').value = percent;
+   progress(percent);
    say('Invio dal browser: ' + percent + '%. Non indica dati confermati in flash.');
    if (e.loaded >= e.total) sentAll();
   };
@@ -187,6 +198,8 @@ async function follow(initialBoot, completedAt) {
   } catch (e) {
    // Only transport/status fetch failures are retried; terminal results escape.
    if (e.message === uncertain || e.message.startsWith('Ripristino USB necessario:') || e.message.startsWith('Versione precedente ripristinata:') || e.message.startsWith('Aggiornamento non installato.')) throw e;
+   $('track').textContent = 'Da verificare';
+   $('track').classList.remove('ready');
    failures++;
    say('Riavvio / riconnessione alla centrale… Nessun esito ancora confermato.');
   }
@@ -197,23 +210,23 @@ async function follow(initialBoot, completedAt) {
 $('file').addEventListener('change', () => {
  selected = $('file').files[0] || null; expectedDigest = ''; expectedVersion = ''; checked = false;
  $('candidate').textContent = selected ? selected.name : 'Nessun file scelto.';
- $('flash').textContent = ''; $('progress').hidden = true; $('progress-label').hidden = true;
+ $('flash').textContent = ''; progress(0);
  precheck();
 });
 $('retry').addEventListener('click', precheck);
 $('update').addEventListener('click', async () => {
  if (busy || !checked || !selected) return;
- busy = true; controls(); $('retry').hidden = true;
+ busy = true; controls();
  try {
   device(await readStatus());
   const reason = blocked(status);
   if (reason) throw new Error(explain(reason));
   const initialBoot = status.boot_id;
-  $('progress').hidden = false; $('progress-label').hidden = false; $('progress').value = 0;
+  progress(0);
   say('Invio dal browser: 0%.');
   const completedAt = await sendFile(selected);
   await follow(initialBoot, completedAt);
- } catch (e) { say(e.message, true); $('retry').hidden = false; }
+ } catch (e) { say(e.message, true); }
  finally { checked = false; busy = false; controls(); }
 });
 precheck();

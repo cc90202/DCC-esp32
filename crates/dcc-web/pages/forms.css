@@ -1,0 +1,49 @@
+label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+button, input {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+button {
+  min-height: 42px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.submit {
+  width: 100%;
+  color: white;
+  background: var(--ink);
+}
+
+button:disabled {
+  cursor: default;
+  background: #efefef;
+  color: var(--muted);
+}
+
+button:hover:enabled {
+  border-color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid currentcolor;
+  outline-offset: 2px;
+}
+
+.note, .message {
+  padding: 12px;
+  background: var(--backdrop);
+  border-radius: 10px;
+  font-size: 14px;
+}
