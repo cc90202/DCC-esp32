@@ -85,14 +85,34 @@ session. The station discovers compatible decoders over RailCom, asks for
 their preferred addresses and assigns an alternative if an address is
 already in use. The OLED shows the registered addresses.
 
-Automatic retrieval of locomotive names and function icons is still
-[pending](https://github.com/cc90202/DCC-esp32/issues/81). In the Z21 app,
-select the locomotive by address.
+After assignment, the station reads the advertised short name and function
+icons over RailCom (RCN-218 data spaces 2 and 4). The OLED briefly shows the
+name and address followed by up to eight labelled functions. A failed read
+leaves the assigned address usable. In the Z21 app, select by address.
+See the [icon gallery and bench procedure](docs/specs/dcc-a-survey/README.md)
+for coverage and the remaining hardware check for [#81](https://github.com/cc90202/DCC-esp32/issues/81).
 
 DCC-A is **off by default**. To try it, enable DCC-A on the decoder and
 build the firmware with `cargo build-esp-release --features dcc-a`.
 See [issue #52](https://github.com/cc90202/DCC-esp32/issues/52) for progress
 and remaining compatibility checks.
+
+Open `http://<station-address>/dcc-a` on the station's Wi-Fi network to
+select a registered decoder and prepare function icon assignments. The page
+shows the short name and up to eight icons reported by the background reader.
+Editing is enabled only after a valid icon block has been read, including an
+empty block. Other assignments are labelled “Non letta”. The picker covers 143 TN-218
+icons and F0–F68. **Salva bozza** saves only your edits in this browser,
+keyed by decoder UID. Decoder writes and readback are tracked in #95.
+
+The future write operation must be enforced by the scheduler. Require a
+passed compatibility probe, a currently assigned DCC-A UID, a successful
+fresh read of the complete icon data space and a positive RailCom response
+to SELECT WriteBlock for that UID before sending any SET_DATA packet.
+Abort on missing or invalid acknowledgement, power loss or loss of the
+decoder selection. Never fall back to conventional CV writes. Report success
+only after SET_DATA_END confirms completion and the readback matches.
+Test with conventional and DCC-A decoders on the same powered track.
 
 ## Hardware documentation
 

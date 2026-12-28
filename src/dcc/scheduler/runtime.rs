@@ -279,6 +279,9 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
             wanted,
             late,
         }) => {
+            if !crate::dcc::web_roster::register(uid, address.value()) {
+                defmt::warn!("logon: web roster full for decoder {}", uid);
+            }
             if address == wanted {
                 defmt::info!(
                     "logon: decoder {} registered on address {}",
@@ -299,6 +302,16 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
                 display
                     .try_send(DisplayEvent::NewLoco(address.value()))
                     .ok();
+            }
+        }
+        Some(LogonEvent::Metadata {
+            uid,
+            info,
+            icons_read,
+        }) => {
+            crate::dcc::web_roster::observed(uid, info, icons_read);
+            if info.name[0] != 0 || info.icons[0].is_some() {
+                display.try_send(DisplayEvent::LocoInfo(info)).ok();
             }
         }
         Some(LogonEvent::Failed { uid, command }) => {

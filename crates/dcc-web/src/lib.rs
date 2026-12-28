@@ -3,6 +3,8 @@
 
 /// Wi-Fi setup form served in access point mode.
 pub const SETUP_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/wifi.html"));
+/// DCC-A icon editor served by firmware with automatic logon enabled.
+pub const ICON_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/icons.html"));
 /// Firmware upload page served on the local network.
 pub const UPDATE_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/update.html"));
 

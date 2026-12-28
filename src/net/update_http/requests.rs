@@ -1,4 +1,4 @@
-//! The four update requests.
+//! Dispatch requests served over the station Wi-Fi connection.
 
 use dcc_ota::{
     Error, RequestError,
@@ -46,6 +46,27 @@ pub(super) async fn handle(stack: Stack<'static>, socket: &mut TcpSocket<'_>) ->
     // Bad framing aborts the connection: an untrusted length is never drained.
     let head = body.read_head(socket, ip, start + HEAD_TIMEOUT).await?;
     match head.route {
+        #[cfg(feature = "dcc-a")]
+        Route::Icons => reply::send(socket, Status::Ok, Content::Html, dcc_web::ICON_PAGE).await,
+        #[cfg(feature = "dcc-a")]
+        Route::Locos => {
+            let json = crate::dcc::web_roster::snapshot().map_err(|_| Error::Internal)?;
+            reply::send(socket, Status::Ok, Content::Json, &json).await
+        }
+        #[cfg(feature = "dcc-a")]
+        Route::Bitmaps => {
+            reply::send_bytes(
+                socket,
+                Status::Ok,
+                Content::Binary,
+                crate::display::tn218::CATALOG,
+            )
+            .await
+        }
+        #[cfg(not(feature = "dcc-a"))]
+        Route::Icons | Route::Locos | Route::Bitmaps => {
+            reply::error(socket, Error::Unavailable).await
+        }
         Route::Page => reply::send(socket, Status::Ok, Content::Html, dcc_web::UPDATE_PAGE).await,
         Route::Status => match ota::status_json() {
             Ok(json) => reply::send(socket, Status::Ok, Content::Json, &json).await,

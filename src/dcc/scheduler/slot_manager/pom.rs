@@ -21,6 +21,8 @@ pub(in crate::dcc::scheduler) fn pom_cutout(packet: DccPacket) -> Option<CutoutM
         | DccPacket::BroadcastBinaryStateShort { .. }
         | DccPacket::ProbeReadBlock(_)
         | DccPacket::GetDataStart(_)
+        | DccPacket::ReadBlock { .. }
+        | DccPacket::GetData { .. }
         | DccPacket::LogonEnable { .. }
         | DccPacket::LogonSelect { .. }
         | DccPacket::LogonAssign { .. }

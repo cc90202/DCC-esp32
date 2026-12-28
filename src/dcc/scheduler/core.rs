@@ -194,6 +194,8 @@ impl SchedulerCore {
     /// Remember that the track is without power: decoders forget their
     /// registration and the next power-on must hold off RailCom cutouts.
     pub(super) fn track_cut(&mut self) {
+        #[cfg(all(feature = "dcc-a", target_arch = "riscv32"))]
+        crate::dcc::web_roster::clear();
         self.track_was_cut = true;
         #[cfg(feature = "dcc-a")]
         self.probe.power_off();
@@ -254,6 +256,10 @@ impl SchedulerCore {
     ) -> Option<LogonEvent> {
         if !self.probe.passed() {
             return None;
+        }
+        #[cfg(target_arch = "riscv32")]
+        if let super::LogonAnswer::Announced(uid) = answer {
+            crate::dcc::web_roster::forget(uid);
         }
         let slots = &self.slots;
         self.logon
@@ -830,7 +836,7 @@ mod tests {
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
 
-            answer(&mut core, LogonAnswer::WantsAddress(address()));
+            answer(&mut core, LogonAnswer::WantsAddress(address(), 0));
             let assigned = loop {
                 if let DccPacket::LogonAssign { address, .. } = emit(&mut core).packet {
                     break address;
@@ -1024,7 +1030,7 @@ mod tests {
             drive(&mut core, DccAddress::new_short(40).unwrap());
             answer(&mut core, LogonAnswer::Announced(UID));
             while emit(&mut core).packet != SELECT {}
-            answer(&mut core, LogonAnswer::WantsAddress(address()));
+            answer(&mut core, LogonAnswer::WantsAddress(address(), 0));
             while !matches!(emit(&mut core).packet, DccPacket::LogonAssign { .. }) {}
             answer(&mut core, LogonAnswer::Confirmed);
 

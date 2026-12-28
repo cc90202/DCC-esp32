@@ -5,6 +5,7 @@
 *.elf
 *.bin
 !/bootloader/esp32c6-bootloader.bin
+!/src/display/tn218.bin
 *.dccfw
 *.key
 *.seed

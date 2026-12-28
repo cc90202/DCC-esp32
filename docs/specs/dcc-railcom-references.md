@@ -20,6 +20,13 @@ These are the external references used for DCC electrical/protocol and RailCom h
 - RailCommunity RCN-217, RailCom DCC feedback protocol, current PDF found during lookup:
   <https://normen.railcommunity.de/RCN-217.pdf>
 
+## DCC-A vehicle pictures and function icons
+
+- [RailCommunity TN-218, 26 November 2023](TN-218.pdf) lists vehicle picture numbers
+  from page 2 and function icon numbers from page 7. [Original PDF](https://normen.railcommunity.de/TN-218.pdf)
+- [Z21 mobile app, page 27](https://www.z21.eu/media/Kwc_Basic_DownloadTag_Component/51-1065-1662-downloadTag/default/35cf3508/1574077313/8051282921.pdf#page=27)
+  shows an example of a function icon grid. TN-218 defines the numbers and meanings, leaving the artwork to the implementation.
+
 ## Notes
 
 - As of 2026-04-24, the RailCommunity RCN-217 PDF found online is issue 24.11.2025.

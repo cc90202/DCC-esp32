@@ -4,6 +4,7 @@
 extend-exclude = [
     # Italian user interface pages served by the firmware.
     "crates/dcc-web/pages/*.html",
+    "crates/dcc-web/pages/icon-names.json",
 ]
 
 [default]

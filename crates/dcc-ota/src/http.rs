@@ -1,7 +1,7 @@
 //! Allocation-free framing of the update requests; the caller streams the
 //! body separately.
 //!
-//! Only four requests exist, and every one must name the device by its IP
+//! Every request must name the device by its IP
 //! address, so a page on another origin cannot drive an update: a foreign
 //! `Origin` or `Host` is refused, and the two writing requests also need the
 //! `X-DCC-OTA: 1` header, which a cross-site form cannot set.
@@ -23,6 +23,12 @@ pub const MAX_HEAD_BYTES: usize = 1024;
 /// The requests the update service answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
+    /// DCC-A icon editor.
+    Icons,
+    /// Currently registered DCC-A decoders.
+    Locos,
+    /// Bitmap catalogue shared with the OLED.
+    Bitmaps,
     /// `GET /update`: the upload page.
     Page,
     /// `GET /update/status`: the JSON status.
@@ -91,6 +97,9 @@ fn parse_route(line: &str) -> Result<Route, RequestError> {
         return Err(RequestError::Malformed);
     }
     Ok(match (method, path) {
+        ("GET", "/dcc-a") => Route::Icons,
+        ("GET", "/dcc-a/locos") => Route::Locos,
+        ("GET", "/dcc-a/bitmaps") => Route::Bitmaps,
         ("GET", "/update") => Route::Page,
         ("GET", "/update/status") => Route::Status,
         ("POST", "/update/check") => Route::Check,
@@ -161,7 +170,10 @@ fn route_length(route: Route, length: Option<usize>) -> Result<usize, RequestErr
     const MAX_UPLOAD: usize = HEADER_LEN + ImageLen::MAX.as_usize();
     const MIN_UPLOAD: usize = HEADER_LEN + ImageLen::MIN.as_usize();
     match (route, length) {
-        (Route::Page | Route::Status, None | Some(0)) => Ok(0),
+        (
+            Route::Page | Route::Status | Route::Icons | Route::Locos | Route::Bitmaps,
+            None | Some(0),
+        ) => Ok(0),
         (Route::Check, Some(HEADER_LEN)) => Ok(HEADER_LEN),
         (Route::Upload, Some(n @ MIN_UPLOAD..=MAX_UPLOAD)) => Ok(n),
         (Route::Upload, Some(..MIN_UPLOAD)) => Err(RequestError::TooShort),
@@ -286,6 +298,9 @@ mod tests {
     #[test]
     fn routes_and_partial_body() {
         for (method, path, headers, route, len) in [
+            ("GET", "/dcc-a", "", Route::Icons, 0),
+            ("GET", "/dcc-a/locos", "", Route::Locos, 0),
+            ("GET", "/dcc-a/bitmaps", "", Route::Bitmaps, 0),
             ("GET", "/update", "", Route::Page, 0),
             ("GET", "/update/status", "", Route::Status, 0),
             (
@@ -311,6 +326,16 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn dcc_a_editor_rejects_all_mutating_requests() {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            for path in ["/dcc-a", "/dcc-a/locos", "/dcc-a/bitmaps", "/dcc-a/write"] {
+                let r = request(method, path, "X-DCC-OTA: 1\r\nContent-Length: 0\r\n");
+                assert_eq!(parse(r.as_bytes(), IP), Err(RequestError::Foreign));
+            }
+        }
+    }
+
     #[test]
     fn realistic_browser_and_default_port() {
         let r = request(

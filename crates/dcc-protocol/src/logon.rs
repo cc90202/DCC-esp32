@@ -54,7 +54,11 @@ pub(crate) fn encode_address(address: DccAddress) -> [u8; 2] {
 /// Parameters: polynomial `0x31` reflected as `0x8c`, initial value `0x00`,
 /// no final XOR.
 pub fn crc8_dallas_maxim(bytes: &[u8]) -> u8 {
-    let mut crc = 0u8;
+    crc8_seeded(0, bytes)
+}
+
+/// RCN-218 §4.3 seeds each block with its data-space number.
+pub fn crc8_seeded(mut crc: u8, bytes: &[u8]) -> u8 {
     for &byte in bytes {
         crc ^= byte;
         for _ in 0..8 {

@@ -130,6 +130,20 @@ pub enum DccPacket {
     ProbeReadBlock(u32),
     /// RCN-218 §3.4 first data transfer following ReadBlock.
     GetDataStart(u32),
+    /// Address a specific decoder for a data-space read (§3.3.2).
+    ReadBlock {
+        /// Twelve-bit manufacturer identifier.
+        manufacturer_id: u16,
+        /// Manufacturer-assigned identifier.
+        decoder_id: u32,
+        /// Requested data space.
+        space: u8,
+    },
+    /// Read six more bytes from the selected decoder (§3.4).
+    GetData {
+        /// True for START, false for CONT.
+        start: bool,
+    },
     /// RCN-218 automatic logon select packet addressed to 254.
     LogonSelect {
         /// Manufacturer of the decoder; the low 12 bits travel.
@@ -215,6 +229,27 @@ fn logon_frame<const N: usize>(mut bytes: [u8; N]) -> Vec<u8, DCC_MAX_PACKET_BYT
     frame(bytes)
 }
 
+fn select_frame(
+    manufacturer_id: u16,
+    decoder_id: u32,
+    subcommand: u8,
+) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    let [mh, ml] = manufacturer_id.to_be_bytes();
+    let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
+    logon_frame([
+        254,
+        0xD0 | (mh & 0x0F),
+        ml,
+        d0,
+        d1,
+        d2,
+        d3,
+        subcommand,
+        0,
+        0,
+    ])
+}
+
 fn function_group_frame(
     address: DccAddress,
     kind: FunctionGroupKind,
@@ -255,6 +290,8 @@ impl DccPacket {
             | Self::BroadcastBinaryStateShort { .. }
             | Self::ProbeReadBlock(_)
             | Self::GetDataStart(_)
+            | Self::ReadBlock { .. }
+            | Self::GetData { .. }
             | Self::LogonEnable { .. }
             | Self::LogonSelect { .. }
             | Self::LogonAssign { .. }
@@ -280,6 +317,8 @@ impl DccPacket {
             Self::LogonEnable { .. } => LogonCommand::Enable,
             Self::LogonSelect { .. } => LogonCommand::Select,
             Self::LogonAssign { .. } => LogonCommand::Assign,
+            Self::ReadBlock { .. } => LogonCommand::ReadBlock,
+            Self::GetData { .. } => LogonCommand::GetData,
             Self::ProbeReadBlock(_)
             | Self::GetDataStart(_)
             | Self::Idle
@@ -415,27 +454,22 @@ impl DccPacket {
             Self::ProbeReadBlock(_) => {
                 logon_frame([254, 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0, 0, 0])
             }
-            Self::GetDataStart(_) => Vec::from_array([254, 0, 254]),
+            Self::GetDataStart(_) | Self::GetData { start: true } => Vec::from_array([254, 0, 254]),
+            Self::GetData { start: false } => Vec::from_array([254, 1, 255]),
+            Self::ReadBlock {
+                manufacturer_id,
+                decoder_id,
+                space,
+            } => {
+                let [mh, ml] = manufacturer_id.to_be_bytes();
+                let [a, b, c, d] = decoder_id.to_be_bytes();
+                logon_frame([254, 0xd0 | (mh & 15), ml, a, b, c, d, 0xfe, space, 0, 0])
+            }
             Self::LogonSelect {
                 manufacturer_id,
                 decoder_id,
                 subcommand,
-            } => {
-                let [mh, ml] = manufacturer_id.to_be_bytes();
-                let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
-                logon_frame([
-                    254,
-                    0xD0 | (mh & 0x0F),
-                    ml,
-                    d0,
-                    d1,
-                    d2,
-                    d3,
-                    subcommand,
-                    0,
-                    0,
-                ])
-            }
+            } => select_frame(manufacturer_id, decoder_id, subcommand),
             Self::LogonAssign {
                 manufacturer_id,
                 decoder_id,

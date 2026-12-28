@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="it">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DCC-A · Simboli per OLED</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #101820;
+      color: #f2f6f7;
+      font: 16px system-ui;
+      margin: 0 auto;
+      padding: 32px 5%;
+      max-width: 1230px;
+    }
+    header,
+    section,
+    footer,
+    .controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    small,
+    a,
+    .tag {
+      color: #7edbd1;
+      letter-spacing: 0.08em;
+    }
+    h1 {
+      font-size: clamp(26px, 4vw, 40px);
+      margin: 7px 0 15px;
+    }
+    p,
+    footer {
+      color: #b1c2cf;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    section {
+      padding: 24px;
+      background: #1a2934;
+      border-radius: 16px;
+      margin: 12px 0 30px;
+    }
+    aside {
+      flex: 1;
+      min-width: 215px;
+    }
+    canvas {
+      image-rendering: pixelated;
+      background: #020609;
+      display: block;
+    }
+    #oled {
+      width: min(100%, 512px);
+      height: auto;
+      outline: 6px solid #0c1116;
+      border-radius: 3px;
+    }
+    #actual {
+      margin: 12px 0;
+    }
+    button {
+      background: #233642;
+      border: 1px solid #405565;
+      color: white;
+      padding: 9px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font: inherit;
+    }
+    button:hover,
+    button:focus-visible {
+      border-color: #7edbd1;
+    }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+      gap: 10px;
+    }
+    article {
+      background: #1a2934;
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 14px;
+    }
+    article canvas {
+      width: 96px;
+      margin: 10px auto 15px;
+      outline: 6px solid #020609;
+    }
+    footer {
+      margin-top: 24px;
+    }
+    .controls {
+      justify-content: flex-start;
+      font-size: 14px;
+    }
+    h2 {
+      font-size: 20px;
+      margin: 10px 0;
+    }
+  </style>
+  <header>
+    <div>
+      <small>DCC-A &nbsp; / &nbsp; ESP32</small>
+      <h1>Icone delle funzioni</h1>
+    </div>
+    <div class="tag">24 × 24 px · 1 bit</div>
+  </header>
+  <section>
+    <canvas
+      id="oled"
+      width="128"
+      height="64"
+      aria-label="Anteprima ingrandita del display"
+    ></canvas>
+    <aside>
+      <small>OLED 128 × 64 · SIMULAZIONE</small>
+      <h2 id="caption"></h2>
+      <div class="controls">
+        <button id="play">Pausa</button><button id="next">Successiva →</button
+        ><button id="restart">Ripeti</button>
+      </div>
+      <p>Anteprima 1:1 in pixel CSS</p>
+      <canvas id="actual" width="128" height="64"></canvas>
+      <p>
+        E.656 e funzioni di esempio. Dopo sei secondi torna la schermata di
+        marcia simulata.
+      </p>
+    </aside>
+  </section>
+  <header>
+    <h2>143 simboli ferroviari · TN-218</h2>
+    <button id="save">Scarica bitmap (.bin)</button>
+  </header>
+  <p>
+    I numeri identificano i simboli. Ogni decoder può associarli a tasti
+    funzione diversi.
+  </p>
+  <input
+    type="search"
+    id="search"
+    placeholder="Cerca per codice o nome"
+    aria-label="Cerca icona"
+    style="
+      background: #101820;
+      border: 1px solid #405565;
+      color: white;
+      padding: 10px;
+      font: inherit;
+      width: 100%;
+      margin-bottom: 16px;
+      border-radius: 8px;
+    "
+  />
+  <div id="grid"></div>
+  <footer>
+    Disegni originali · Codici 0–127 e 192–206 · 72 byte per icona · righe da
+    sinistra a destra, bit più significativo per primo
+    <a href="../TN-218.pdf#page=7">TN-218 · pagina 7 ↗</a>
+  </footer>
+  <script src="tn218.js"></script>
+  <script>
+    const el = (id) => document.getElementById(id);
+    function blit(ctx, id, x, y) {
+      ctx.fillStyle = "#edffff";
+      icons[id].forEach((byte, i) => {
+        for (let b = 0; b < 8; b++)
+          if (byte & (128 >> b))
+            ctx.fillRect(x + (i % 3) * 8 + b, y + Math.floor(i / 3), 1, 1);
+      });
+    }
+    names.forEach((name, id) => {
+      const card = document.createElement("article"),
+        canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 24;
+      blit(canvas.getContext("2d"), id, 0, 0);
+      const label = document.createElement("small");
+      label.textContent = String(codes[id]).padStart(3, "0");
+      card.append(label, canvas, name);
+      el("grid").append(card);
+    });
+    el("search").oninput = (event) => {
+      const query = event.target.value.trim().toLowerCase();
+      Array.from(el("grid").children).forEach((card, i) => {
+        card.hidden =
+          query !== "" &&
+          !(/^\d+$/.test(query)
+            ? codes[i] === Number(query)
+            : names[i].toLowerCase().includes(query));
+      });
+    };
+    // Three columns per glyph, five rows. Only the demo strings need this font.
+    const glyphs = {
+      0: "75557",
+      1: "26227",
+      2: "71747",
+      3: "71717",
+      4: "55711",
+      5: "74717",
+      6: "74757",
+      7: "71111",
+      8: "75757",
+      9: "75717",
+      A: "25755",
+      C: "74447",
+      D: "65556",
+      E: "74647",
+      F: "74644",
+      I: "72227",
+      L: "44447",
+      M: "57755",
+      N: "57775",
+      O: "75557",
+      R: "75655",
+      S: "74717",
+      T: "72222",
+      V: "55552",
+      "-": "00700",
+      ".": "00002",
+      " ": "00000",
+    };
+    const ctx = el("oled").getContext("2d");
+    function printAt(str, x, y, s = 1) {
+      for (const ch of str) {
+        Array.from(glyphs[ch]).forEach((r, j) => {
+          for (let i = 0; i < 3; i++)
+            if (r & (4 >> i)) ctx.fillRect(x + i * s, y + j * s, s, s);
+        });
+        x += 4 * s;
+      }
+    }
+    let page = 0,
+      timer;
+    function show() {
+      clearTimeout(timer);
+      ctx.fillStyle = "#020609";
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = "#edffff";
+      el("caption").textContent = [
+        "Identificazione",
+        "Funzioni F0–F3",
+        "Funzioni F4–F7",
+        "Marcia",
+      ][page];
+      if (page === 0) {
+        printAt("DCC-A", 45, 4, 2);
+        blit(ctx, 7, 9, 23);
+        printAt("E.656", 41, 26, 3);
+        printAt("IND 003", 37, 51, 2);
+      } else if (page === 3) {
+        printAt("DCC", 4, 4, 2);
+        printAt("ON", 110, 4, 2);
+        ctx.fillRect(0, 18, 128, 1);
+        printAt("LOCO 003", 4, 27, 2);
+        printAt("VELOCITA 0", 4, 47, 2);
+      } else {
+        printAt("E.656", 3, 2, 2);
+        printAt("003", 101, 2, 2);
+        ctx.fillRect(0, 14, 128, 1);
+        const ids = page === 1 ? [1, 2, 14, 7] : [3, 11, 12, 16];
+        ids.forEach((id, i) => {
+          blit(ctx, id, 4 + 32 * i, 18);
+          printAt("F" + (i + 4 * (page - 1)), 9 + 32 * i, 45, 2);
+        });
+        ctx.fillRect(page === 1 ? 52 : 65, 60, 10, 2);
+        ctx.fillRect(page === 1 ? 69 : 56, 60, 2, 2);
+      }
+      el("actual").getContext("2d").drawImage(el("oled"), 0, 0);
+      el("play").textContent = page === 3 ? "Avvia" : "Pausa";
+      timer =
+        page < 3
+          ? setTimeout(() => {
+              page++;
+              show();
+            }, 2000)
+          : null;
+    }
+    el("restart").onclick = () => {
+      page = 0;
+      show();
+    };
+    el("play").onclick = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+        el("play").textContent = "Riprendi";
+      } else {
+        if (page === 3) page = 0;
+        show();
+      }
+    };
+    el("next").onclick = () => {
+      page = (page + 1) % 4;
+      show();
+      clearTimeout(timer);
+      timer = null;
+      el("play").textContent = page === 3 ? "Avvia" : "Riprendi";
+    };
+    el("save").onclick = () => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(
+        new Blob(icons, { type: "application/octet-stream" }),
+      );
+      link.download = "tn218-rail-24x24.bin";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
+    show();
+  </script>
+</html>

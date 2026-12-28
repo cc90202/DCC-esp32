@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DCC-A</title>
+<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="forms.css">
+<link rel="stylesheet" href="icons.css">
+</head>
+<body>
+<main>
+<header class="engine"><h1>DCC-A</h1>
+<label for="loco">Locomotiva</label>
+<div class="selector"><select id="loco" disabled></select><button id="refresh">Rileggi</button></div></header>
+<p id="status" role="status">Lettura delle locomotive…</p>
+<section id="editor" hidden>
+<div class="fields"><div><label for="short-name">Nome breve</label><input id="short-name" readonly></div><div><label for="kind">Tipo di locomotiva</label><input id="kind" value="Non letto" readonly></div></div>
+<h2>Tasti funzione</h2>
+<p>Tocca un tasto per cambiare la sua icona.</p>
+<div id="keys" class="grid"></div>
+<button id="more">Mostra altri tasti</button>
+<div class="actions"><button id="discard">Scarta bozza</button><button id="save" class="submit">Salva bozza</button></div>
+<p class="hint">La bozza è salvata in questo browser. La scrittura sulla locomotiva sarà disponibile in un aggiornamento.</p>
+</section>
+</main>
+<dialog id="picker" aria-labelledby="title">
+<div class="selector"><h2 id="title">Scegli icona</h2><button id="close">Chiudi</button></div>
+<label for="search">Cerca icona</label><input id="search" type="search">
+<div id="choices" class="grid"></div>
+<button id="reset-key">Annulla modifica al tasto</button>
+<button id="remove">Togli icona</button>
+</dialog>
+<script>
+'use strict';
+const names = /* ICON_NAMES */[];
+const byId = id => document.getElementById(id);
+const locos = new Map();
+let savedDraft = '{}';
+let pixels, uid, known = new Map(), draft = {}, dirty = false, editing = 0, visible = 6;
+const slot = code => code >= 192 ? code - 64 : code;
+const valid = code => Number.isInteger(code) && ((code >= 0 && code <= 127) || (code >= 192 && code <= 206));
+const storageKey = () => 'dcc-a.icons.v1.' + uid;
+function message(text) { byId('status').textContent = text; }
+
+function bitmap(code) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 24;
+  canvas.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#141414';
+  const base = slot(code) * 72;
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 24; x++) {
+      if (pixels[base + y * 3 + (x >> 3)] & (128 >> (x % 8))) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  return canvas;
+}
+
+function tile(code, fallback) {
+  const button = document.createElement('button');
+  if (valid(code)) button.append(bitmap(code));
+  else {
+    button.className = 'empty';
+    const plus = document.createElement('span');
+    plus.className = 'plus';
+    plus.setAttribute('aria-hidden', 'true');
+    plus.textContent = '+';
+    button.append(plus);
+  }
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = valid(code) ? names[slot(code)] : fallback;
+  button.append(name);
+  return button;
+}
+
+function keys() {
+  const container = byId('keys');
+  container.replaceChildren();
+  for (let fn = 0; fn < visible; fn++) {
+    const changed = Object.hasOwn(draft, fn);
+    const button = tile(changed ? draft[fn] : known.get(fn), changed ? 'Da rimuovere' : 'Non letta');
+    const label = document.createElement('b');
+    label.textContent = 'F' + fn + (changed ? ' · bozza' : '');
+    button.prepend(label);
+    button.onclick = () => {
+      editing = fn;
+      byId('reset-key').hidden = !changed;
+      byId('title').textContent = 'Icona per F' + fn;
+      byId('search').value = '';
+      choices();
+      byId('picker').showModal();
+      byId('search').focus();
+    };
+    container.append(button);
+  }
+  byId('more').hidden = visible === 69;
+  byId('save').disabled = !dirty;
+  byId('discard').disabled = !Object.keys(draft).length && !dirty;
+}
+
+function choose(code) {
+  if (code === undefined || (known.has(editing) && known.get(editing) === code)) delete draft[editing];
+  else draft[editing] = code;
+  dirty = JSON.stringify(draft) !== savedDraft;
+  byId('picker').close();
+  keys();
+  byId('keys').children[editing].focus();
+  message(dirty ? 'Bozza modificata.' : '');
+}
+
+function choices() {
+  const container = byId('choices');
+  container.replaceChildren();
+  const search = byId('search').value.trim().toLocaleLowerCase('it');
+  names.forEach((name, i) => {
+    if (!name.toLocaleLowerCase('it').includes(search)) return;
+    const code = i < 128 ? i : i + 64;
+    const button = tile(code, '');
+    button.onclick = () => choose(code);
+    container.append(button);
+  });
+  if (!container.childElementCount) container.textContent = 'Nessuna icona trovata.';
+}
+
+function shortName(hex) {
+  return new TextDecoder().decode(Uint8Array.from(hex.match(/../g), b => parseInt(b, 16))).replace(/\0.*$/s,'').trim();
+}
+
+function select(id) {
+  uid = id;
+  const row = locos.get(id);
+  dirty = false;
+  byId('editor').hidden = row[4] !== true;
+  if (row[4] !== true) {
+    message('Icone non disponibili per questa locomotiva. Premi Rileggi per verificare.');
+    return;
+  }
+  byId('short-name').value = shortName(row[2]) || 'Non letto';
+  known = new Map();
+  for (let i = 0; i < row[3].length; i += 4) {
+    known.set(parseInt(row[3].slice(i, i + 2), 16), parseInt(row[3].slice(i + 2, i + 4), 16));
+  }
+  draft = {};
+  message('');
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey()) || '{}');
+    for (const [fn, code] of Object.entries(saved)) {
+      if (/^(?:[0-9]|[1-5][0-9]|6[0-8])$/.test(fn) && (valid(code) || code === null)) draft[fn] = code;
+    }
+  } catch { message('Impossibile leggere la bozza da questo browser.'); }
+  savedDraft = JSON.stringify(draft);
+  visible = Math.min(69, Math.max(6, ...[...known.keys(), ...Object.keys(draft).map(Number)].filter(fn => fn <= 68).map(fn => fn + 1)));
+  byId('editor').hidden = false;
+  keys();
+}
+
+async function get(path) {
+  const response = await fetch('/dcc-a/' + path, {cache:'no-store', signal:AbortSignal.timeout(8000)});
+  if (!response.ok) throw Error();
+  return response;
+}
+async function refresh() {
+  if (dirty && !confirm('Rileggere e perdere le modifiche non salvate?')) return;
+  byId('refresh').disabled = true;
+  byId('editor').hidden = true;
+  byId('loco').disabled = true;
+  message('Lettura delle locomotive…');
+  try {
+    if (!pixels) {
+      const data = new Uint8Array(await (await get('bitmaps')).arrayBuffer());
+      if (data.length !== names.length * 72) throw Error();
+      pixels = data;
+    }
+    const rows = await (await get('locos')).json();
+    locos.clear();
+    byId('loco').replaceChildren();
+    for (const row of rows) {
+      const [id, address, hex] = row;
+      const name = shortName(hex);
+      locos.set(id, row);
+      byId('loco').add(new Option((name || 'Locomotiva') + ' · ' + String(address).padStart(3, '0'), id));
+    }
+    if (!locos.size) { uid = null; dirty = false; message('Nessuna locomotiva riconosciuta. Accendi il binario e premi Rileggi.'); return; }
+    byId('loco').disabled = false;
+    byId('loco').value = locos.has(uid) ? uid : rows[0][0];
+    select(byId('loco').value);
+  } catch { message('Centrale non raggiungibile. Premi Rileggi per riprovare.'); }
+  finally { byId('refresh').disabled = false; }
+}
+
+byId('loco').onchange = () => {
+  if (dirty && !confirm('Cambiare locomotiva e perdere le modifiche non salvate?')) byId('loco').value = uid;
+  else select(byId('loco').value);
+};
+byId('more').onclick = () => { const first = visible; visible = Math.min(69, visible + 6); keys(); byId('keys').children[first].focus(); };
+byId('refresh').onclick = refresh;
+byId('close').onclick = () => byId('picker').close();
+byId('search').oninput = choices;
+byId('reset-key').onclick = () => choose(undefined);
+byId('remove').onclick = () => choose(null);
+byId('save').onclick = () => {
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify(draft));
+    savedDraft = JSON.stringify(draft);
+    dirty = false;
+    keys();
+    message('Bozza salvata in questo browser.');
+  } catch { message('Il browser non ha salvato la bozza.'); }
+};
+byId('discard').onclick = () => {
+  if (!confirm('Eliminare la bozza per questa locomotiva?')) return;
+  try { localStorage.removeItem(storageKey()); }
+  catch { message('Il browser non ha eliminato la bozza.'); return; }
+  select(uid);
+  message('Bozza eliminata.');
+};
+refresh();
+</script>
+</body>
+</html>
