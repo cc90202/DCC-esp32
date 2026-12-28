@@ -2,6 +2,18 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## fw-v1.3.0 - 2026-12-22
+#### Features
+- (**net**) support multiple z21 controllers (#46) - (24ab6b5) - Cristiano Chieppa
+#### Bug Fixes
+- (**net**) harden multi-client safety and state synchronization (#46) - (cd81059) - Cristiano Chieppa
+#### Performance Improvements
+- (**dcc**) reuse the locomotive slot lookup for scheduler commands - (523d9b0) - Cristiano Chieppa
+#### Documentation
+- (**net**) document rev-b multi-client bench validation (#46) - (72c24af) - Cristiano Chieppa
+
+- - -
+
 ## fw-v1.2.0 - 2026-12-21
 #### Bug Fixes
 - (**scheduler**) keep POM packets queued while cutouts are held off - (f9ec580) - Cristiano Chieppa

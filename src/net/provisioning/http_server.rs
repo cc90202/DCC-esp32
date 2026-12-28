@@ -9,9 +9,9 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use static_cell::StaticCell;
 
 use dcc_provisioning::WifiCredentialsStore;
-use dcc_provisioning::html::{INVALID_FORM_PAGE, SAVE_ERROR_PAGE, SAVE_OK_PAGE, SETUP_PAGE};
 use dcc_provisioning::http_parser::{MAX_REQUEST_BYTES, ParseError, ParsedRequest, parse_request};
 use dcc_provisioning::net_config::SETUP_URL;
+use dcc_web::{INVALID_FORM_PAGE, SAVE_ERROR_PAGE, SAVE_OK_PAGE, SETUP_PAGE};
 
 const HTTP_PORT: u16 = 80;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);

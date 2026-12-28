@@ -41,6 +41,15 @@ Tools:
 - Include verification evidence for firmware, host tests, and hardware where relevant.
 - Prefer small follow-up commits over one large mixed commit.
 
+## Embedded web pages
+
+Edit the HTML and CSS in `crates/dcc-web/pages/`. Open the HTML directly
+in a browser to preview the styles. Cargo embeds minified CSS in the
+firmware at build time. Node.js is used only for the CSS quality check.
+
+Run `bash scripts/check-all.sh stylelint` with Node.js 22 installed
+to check the styles locally.
+
 ## Firmware releases
 
 Firmware tags use `fw-vMAJOR.MINOR.PATCH`. PCB tags have a separate

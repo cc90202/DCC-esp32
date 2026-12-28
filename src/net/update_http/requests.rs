@@ -6,7 +6,6 @@ use dcc_ota::{
     http::{Head, Route, Status},
     notice::Notice,
     pacing::{self, Pacing},
-    page::PAGE,
     runtime::{Admitted, Restart},
     writer::{Buffers, Writer},
 };
@@ -47,7 +46,7 @@ pub(super) async fn handle(stack: Stack<'static>, socket: &mut TcpSocket<'_>) ->
     // Bad framing aborts the connection: an untrusted length is never drained.
     let head = body.read_head(socket, ip, start + HEAD_TIMEOUT).await?;
     match head.route {
-        Route::Page => reply::send(socket, Status::Ok, Content::Html, PAGE).await,
+        Route::Page => reply::send(socket, Status::Ok, Content::Html, dcc_web::UPDATE_PAGE).await,
         Route::Status => match ota::status_json() {
             Ok(json) => reply::send(socket, Status::Ok, Content::Json, &json).await,
             Err(error) => reply::error(socket, error).await,

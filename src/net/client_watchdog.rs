@@ -3,8 +3,9 @@
 //! This task owns the pure lease policy.  It is deliberately independent from
 //! UDP command execution so slow POM or scheduler work cannot delay bridge-off.
 
+use core::cell::Cell;
+use critical_section::Mutex;
 use embassy_futures::select::{Either, select};
-use embassy_net::IpAddress;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Receiver, Sender};
 use embassy_time::{Instant, Timer};
@@ -14,22 +15,39 @@ use crate::station_status::FaultEvent;
 use crate::system_status::channels::{BootReadySender, FaultEventSender};
 use crate::system_status::{BootReadyEvent, announce_ready};
 
-const Z21_KEEPALIVE_TIMEOUT_MS: u64 = 30_000;
+use crate::application::z21_sessions::CLIENT_TIMEOUT_MS;
+
+// The network loop bounds individual scheduler and socket waits. Five
+// seconds accommodates even a full orphan sweep and status fanout.
+const NETWORK_PROGRESS_TIMEOUT_MS: u64 = 5_000;
+static NETWORK_PROGRESS: Mutex<Cell<u64>> = Mutex::new(Cell::new(0));
+
+pub(super) fn report_network_progress() {
+    critical_section::with(|cs| NETWORK_PROGRESS.borrow(cs).set(crate::clock::now_ms()));
+}
+
+fn last_network_progress_ms() -> u64 {
+    critical_section::with(|cs| NETWORK_PROGRESS.borrow(cs).get())
+}
+
+/// All admitted clients share the station-level power permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectedClients;
 
 pub(crate) type LeaseRequestChannel =
-    embassy_sync::channel::Channel<CriticalSectionRawMutex, LeaseRequest<IpAddress>, 1>;
+    embassy_sync::channel::Channel<CriticalSectionRawMutex, LeaseRequest<ConnectedClients>, 1>;
 pub(crate) type LeaseResponseChannel =
-    embassy_sync::channel::Channel<CriticalSectionRawMutex, LeaseDecision<IpAddress>, 1>;
+    embassy_sync::channel::Channel<CriticalSectionRawMutex, LeaseDecision<ConnectedClients>, 1>;
 pub(crate) type LeaseTripChannel =
     embassy_sync::channel::Channel<CriticalSectionRawMutex, LeaseTripNotification, 1>;
 pub(crate) type LeaseRequestSender =
-    Sender<'static, CriticalSectionRawMutex, LeaseRequest<IpAddress>, 1>;
+    Sender<'static, CriticalSectionRawMutex, LeaseRequest<ConnectedClients>, 1>;
 pub(crate) type LeaseRequestReceiver =
-    Receiver<'static, CriticalSectionRawMutex, LeaseRequest<IpAddress>, 1>;
+    Receiver<'static, CriticalSectionRawMutex, LeaseRequest<ConnectedClients>, 1>;
 pub(crate) type LeaseResponseSender =
-    Sender<'static, CriticalSectionRawMutex, LeaseDecision<IpAddress>, 1>;
+    Sender<'static, CriticalSectionRawMutex, LeaseDecision<ConnectedClients>, 1>;
 pub(crate) type LeaseResponseReceiver =
-    Receiver<'static, CriticalSectionRawMutex, LeaseDecision<IpAddress>, 1>;
+    Receiver<'static, CriticalSectionRawMutex, LeaseDecision<ConnectedClients>, 1>;
 pub(crate) type LeaseTripSender =
     Sender<'static, CriticalSectionRawMutex, LeaseTripNotification, 1>;
 pub(crate) type LeaseTripReceiver =
@@ -37,7 +55,7 @@ pub(crate) type LeaseTripReceiver =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseTripNotification {
-    pub(crate) client: IpAddress,
+    pub(crate) client: ConnectedClients,
     pub(crate) reason: TripReason,
 }
 
@@ -58,14 +76,18 @@ pub(crate) async fn client_watchdog_task(context: ClientWatchdogContext) -> ! {
         fault_sender,
         ready_sender,
     } = context;
-    let mut policy = ClientSafetyPolicy::new(Z21_KEEPALIVE_TIMEOUT_MS);
+    let mut policy = ClientSafetyPolicy::new(CLIENT_TIMEOUT_MS);
 
     crate::track_authority::invalidate_and_disable();
     announce_ready(ready_sender, BootReadyEvent::LeaseWatchdog).await;
 
     loop {
-        let fallback_wake = crate::clock::now_ms().saturating_add(Z21_KEEPALIVE_TIMEOUT_MS);
-        let wake_ms = policy.next_deadline_ms().unwrap_or(fallback_wake);
+        let now = crate::clock::now_ms();
+        let progress = last_network_progress_ms();
+        let fallback_wake = now.saturating_add(CLIENT_TIMEOUT_MS);
+        let wake_ms = policy
+            .supervised_deadline_ms(progress, NETWORK_PROGRESS_TIMEOUT_MS)
+            .unwrap_or(fallback_wake);
 
         match select(
             request_receiver.receive(),
@@ -74,12 +96,23 @@ pub(crate) async fn client_watchdog_task(context: ClientWatchdogContext) -> ! {
         .await
         {
             Either::First(request) => {
-                let decision = policy.handle(request, crate::clock::now_ms());
+                let now = crate::clock::now_ms();
+                let decision = policy
+                    .on_progress_timeout(
+                        now,
+                        last_network_progress_ms(),
+                        NETWORK_PROGRESS_TIMEOUT_MS,
+                    )
+                    .unwrap_or_else(|| policy.handle(request, now));
                 apply_decision(decision, &fault_sender, &trip_sender).await;
                 response_sender.send(decision).await;
             }
             Either::Second(()) => {
-                let Some(decision) = policy.on_timer(crate::clock::now_ms()) else {
+                let Some(decision) = policy.on_supervised_timer(
+                    crate::clock::now_ms(),
+                    last_network_progress_ms(),
+                    NETWORK_PROGRESS_TIMEOUT_MS,
+                ) else {
                     continue;
                 };
                 apply_decision(decision, &fault_sender, &trip_sender).await;
@@ -89,7 +122,7 @@ pub(crate) async fn client_watchdog_task(context: ClientWatchdogContext) -> ! {
 }
 
 async fn apply_decision(
-    decision: LeaseDecision<IpAddress>,
+    decision: LeaseDecision<ConnectedClients>,
     fault_sender: &FaultEventSender,
     trip_sender: &LeaseTripSender,
 ) {

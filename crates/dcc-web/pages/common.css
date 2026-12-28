@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light;
+
+  --ink: #141414;
+  --paper: #fff;
+  --backdrop: #f4f4f4;
+  --line: #dbdbdb;
+  --muted: #565656;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 24px 12px;
+  background: var(--backdrop);
+  color: var(--ink);
+  font: 400 16px/1.5 system-ui, sans-serif;
+}
+
+main {
+  width: min(100%, 460px);
+  margin: 0 auto;
+  padding: clamp(18px, 4vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+
+header {
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+}
+
+p {
+  margin: 8px 0;
+  color: var(--muted);
+}
+
+a {
+  color: var(--ink);
+}

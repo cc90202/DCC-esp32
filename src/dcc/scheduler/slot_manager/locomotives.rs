@@ -172,7 +172,11 @@ impl SlotManager {
             } => self.apply_function_change(address, function, change),
             LocoRequest::EmergencyStop { address } => {
                 if !self.request_emergency_stop(address) {
-                    return LocoRequestResult::NotFound;
+                    return if self.loco_snapshot(address).is_none() {
+                        LocoRequestResult::NotFound
+                    } else {
+                        LocoRequestResult::Rejected
+                    };
                 }
                 let Some(snapshot) = self.loco_snapshot(address) else {
                     return LocoRequestResult::Rejected;

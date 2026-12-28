@@ -53,7 +53,7 @@ pub(super) const fn classify_lease_activity(command: Z21Command) -> LeaseClassif
         | Z21Command::GetXBusVersion
         | Z21Command::GetFirmwareVersion
         | Z21Command::GetStatus
-        | Z21Command::SetBroadcastFlags
+        | Z21Command::SetBroadcastFlags { .. }
         | Z21Command::GetLocoMode { .. }
         | Z21Command::SetLocoMode { .. }
         | Z21Command::GetLocoInfo { .. }
@@ -115,7 +115,9 @@ async fn route_command(
 
         Z21Command::GetSystemState => track::encode_current_system_state(*ctx.status_model, out),
         // Z21 apps expect an immediate state push after subscription.
-        Z21Command::SetBroadcastFlags => track::encode_current_system_state(*ctx.status_model, out),
+        Z21Command::SetBroadcastFlags { .. } => {
+            track::encode_current_system_state(*ctx.status_model, out)
+        }
         Z21Command::GetStatus => track::encode_current_status(*ctx.status_model, out),
         Z21Command::SetTrackPowerOn => {
             track::apply_power_request(TrackPowerRequest::Enable, out, ctx).await

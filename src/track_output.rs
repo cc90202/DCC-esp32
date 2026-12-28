@@ -203,6 +203,7 @@ fn finish_probe_capture(complete: bool) {
 }
 
 static TRACK_ENABLED: AtomicBool = AtomicBool::new(false);
+static TRACK_POWER_GENERATION: AtomicU32 = AtomicU32::new(0);
 static CUTOUT_STATE: AtomicU8 = AtomicU8::new(CutoutState::Idle as u8);
 static PENDING_CUTOUT_PACKET_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static PENDING_CUTOUT_METADATA: AtomicU32 = AtomicU32::new(0);
@@ -307,7 +308,7 @@ impl TrackOutput {
             if enabled && inhibited() {
                 return false;
             }
-            TRACK_ENABLED.store(enabled, Ordering::Release);
+            publish_track_power(enabled);
             with_hw_mut(|hw| {
                 if !enabled {
                     stop_cutout_timer_fast(hw);
@@ -344,6 +345,26 @@ pub(crate) fn is_track_enabled() -> bool {
     TRACK_ENABLED.load(Ordering::Acquire)
 }
 
+/// A coherent snapshot of the current powered interval. Callers must also
+/// check it again after awaits before admitting work that requires track power.
+#[must_use]
+pub(crate) fn power_generation() -> Option<crate::authority::TrackPowerGeneration> {
+    critical_section_with(|_| {
+        TRACK_ENABLED.load(Ordering::Acquire).then(|| {
+            crate::authority::TrackPowerGeneration::new(
+                TRACK_POWER_GENERATION.load(Ordering::Relaxed),
+            )
+        })
+    })
+}
+
+/// The caller holds the same critical section used by the output hardware.
+fn publish_track_power(enabled: bool) {
+    if TRACK_ENABLED.swap(enabled, Ordering::AcqRel) != enabled {
+        TRACK_POWER_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Immediately disables the track output before asynchronous fault handling.
 ///
 /// This is the fail-safe path for the short detector: policy and latching still
@@ -352,7 +373,7 @@ pub(crate) fn is_track_enabled() -> bool {
 #[must_use]
 pub(crate) fn emergency_disable() -> bool {
     critical_section_with(|_| {
-        TRACK_ENABLED.store(false, Ordering::Release);
+        publish_track_power(false);
         with_hw_mut(|hw| {
             stop_cutout_timer_fast(hw);
             cutout_off_fast(hw);

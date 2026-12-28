@@ -3,8 +3,7 @@
 [files]
 extend-exclude = [
     # Italian user interface pages served by the firmware.
-    "crates/dcc-ota/src/page.html",
-    "crates/dcc-provisioning/src/html.rs",
+    "crates/dcc-web/pages/*.html",
 ]
 
 [default]

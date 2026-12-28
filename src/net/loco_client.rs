@@ -57,13 +57,18 @@ pub(super) async fn request_loco(
     response_receiver: &Receiver<'static, CriticalSectionRawMutex, LocoResponse, 1>,
     next_request_id: &Cell<u32>,
     permit: Option<LeasePermit>,
+    power_generation: Option<crate::authority::TrackPowerGeneration>,
     request: LocoRequest,
 ) -> Option<LocoResponse> {
     let response = send_correlated_request(
         request_sender,
         response_receiver,
         next_request_id,
-        SchedulerRequest::Loco { request, permit },
+        SchedulerRequest::Loco {
+            request,
+            permit,
+            power_generation,
+        },
     )
     .await;
     if response.is_none() {
@@ -157,6 +162,7 @@ mod tests {
             &RESPONSES.receiver(),
             &Cell::new(7),
             None,
+            None,
             LocoRequest::GetState { address: address() },
         ));
 
@@ -183,6 +189,7 @@ mod tests {
                 request: SchedulerRequest::Loco {
                     request: LocoRequest::GetState { address: address() },
                     permit: None,
+                    power_generation: None,
                 },
                 deadline: LocoRequestDeadline::from_ticks(u64::MAX),
             })
@@ -193,6 +200,7 @@ mod tests {
             &REQUESTS.sender(),
             &RESPONSES.receiver(),
             &Cell::new(2),
+            None,
             None,
             LocoRequest::GetState { address: address() },
         ));
@@ -237,6 +245,7 @@ mod tests {
             &RESPONSES.receiver(),
             &Cell::new(11),
             None,
+            None,
             LocoRequest::GetState { address: address() },
         ));
         if let Some(response) = response {
@@ -269,12 +278,14 @@ mod tests {
             &RESPONSES.receiver(),
             &next_request_id,
             None,
+            None,
             LocoRequest::GetState { address: address() },
         ));
         let second = block_on(request_loco(
             &REQUESTS.sender(),
             &RESPONSES.receiver(),
             &next_request_id,
+            None,
             None,
             LocoRequest::GetState { address: address() },
         ));

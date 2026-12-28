@@ -71,9 +71,12 @@ fn test_parse_systemstate_getdata() {
 
 #[test]
 fn test_parse_set_broadcast_flags() {
-    // DataLen=8, header=0x0050, flags=0x00000001 (LE)
-    let buf = [0x08, 0x00, 0x50, 0x00, 0x01, 0x00, 0x00, 0x00];
-    assert_eq!(parse_frame(&buf), Ok(Z21Command::SetBroadcastFlags));
+    // DataLen=8, header=0x0050, flags=0x80010101 (LE)
+    let buf = [0x08, 0x00, 0x50, 0x00, 0x01, 0x01, 0x01, 0x80];
+    assert_eq!(
+        parse_frame(&buf),
+        Ok(Z21Command::SetBroadcastFlags { flags: 0x8001_0101 })
+    );
 }
 
 #[test]
@@ -219,12 +222,22 @@ fn test_parse_set_loco_drive_128() {
 }
 
 #[test]
-fn every_wire_speed_byte_parses_as_a_valid_logical_speed() {
+fn every_wire_speed_byte_parses_as_a_valid_drive_or_emergency_stop() {
     // The wire-to-logical mappings clamp to the top step of their format, so
     // no speed byte reaches the scheduler out of range or as a parse error.
     for (db0, format) in [(0x12, SpeedFormat::Speed28), (0x13, SpeedFormat::Speed128)] {
         for speed_byte in 0..=0xFFu8 {
             let frame = xbus_frame(0xE4, &[db0, 0x00, 0x03, speed_byte]);
+            let raw = speed_byte & 0x7f;
+            if raw == 1 || (format == SpeedFormat::Speed28 && raw == 0x11) {
+                assert_eq!(
+                    parse_frame(&frame),
+                    Ok(Z21Command::SetLocoEstop {
+                        address: addr_short(3)
+                    })
+                );
+                continue;
+            }
             let Ok(Z21Command::SetLocoDrive { speed, .. }) = parse_frame(&frame) else {
                 panic!(
                     "byte {speed_byte:#04x} in {format:?}: {:?}",

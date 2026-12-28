@@ -61,3 +61,16 @@ impl LeasePermit {
         now_ms < self.expires_at_ms
     }
 }
+
+/// Generation of the physical track power state. POM work admitted during
+/// one powered interval cannot be reused after a power cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
+pub struct TrackPowerGeneration(u32);
+
+impl TrackPowerGeneration {
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+}

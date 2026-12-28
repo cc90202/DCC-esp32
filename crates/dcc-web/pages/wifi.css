@@ -1,0 +1,19 @@
+.field {
+  margin-bottom: 16px;
+}
+
+input {
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+label {
+  margin-bottom: 6px;
+}
+
+.password {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}

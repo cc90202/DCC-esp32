@@ -2,7 +2,7 @@
 //! the device may answer with; this keeps both in step with the update
 //! crates.
 
-use crate::{Error, FlashError, Refusal, RequestError};
+use dcc_ota::{Error, FlashError, Refusal, RequestError};
 use dcc_ota_format::{
     ImageLen,
     image::ImageError,
@@ -10,7 +10,8 @@ use dcc_ota_format::{
 };
 use embedded_storage::nor_flash::NorFlashErrorKind;
 
-use super::PAGE;
+use crate::UPDATE_PAGE;
+use std::format;
 
 /// Every error the update service can report, one per distinct code path.
 fn every_error() -> impl Iterator<Item = Error> {
@@ -78,11 +79,11 @@ fn page_checks_the_package_limits_of_the_firmware() {
     let shortest = HEADER_LEN + ImageLen::MIN.as_usize();
     let longest = format!("{HEADER_LEN} + {:#x}", ImageLen::MAX.get());
     assert!(
-        PAGE.contains(&format!("selected.size < {shortest}")),
+        UPDATE_PAGE.contains(&format!("selected.size < {shortest}")),
         "{shortest}"
     );
     assert!(
-        PAGE.contains(&format!("selected.size > {longest}")),
+        UPDATE_PAGE.contains(&format!("selected.size > {longest}")),
         "{longest}"
     );
 }
@@ -92,7 +93,7 @@ fn page_explains_every_error_code() {
     for error in every_error() {
         let entry = format!("\n {}:'", error.code());
         assert!(
-            PAGE.contains(&entry),
+            UPDATE_PAGE.contains(&entry),
             "{error:?} has no message on the page"
         );
     }

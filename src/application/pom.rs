@@ -2,6 +2,7 @@
 
 use crate::application::loco_projection::projected_slot_index;
 use crate::application::{LeasePermit, LocoSlots};
+use crate::authority::TrackPowerGeneration;
 use crate::dcc::{DccAddress, LocoRequest, PomCv, PomRequestId, SpeedFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +87,15 @@ fn projected_format(slots: &LocoSlots, address: DccAddress) -> SpeedFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PomJob {
     pub(crate) permit: LeasePermit,
+    pub(crate) power_generation: TrackPowerGeneration,
     pub(crate) plan: PomPlan,
+}
+
+impl PomJob {
+    #[must_use]
+    pub(crate) fn is_current_power(self, current: Option<TrackPowerGeneration>) -> bool {
+        current == Some(self.power_generation)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,14 +142,7 @@ pub(crate) enum PomOutcome {
     /// A read answered at once because its client has since asked about
     /// another decoder; whatever the decoder answers is dropped.
     Superseded,
-    /// Refused before it reached the actor, for a reason already reported.
-    #[cfg_attr(
-        not(target_arch = "riscv32"),
-        expect(
-            dead_code,
-            reason = "only the target refresh step refuses a started read"
-        )
-    )]
+    /// Refused admission or a stale power generation.
     Refused,
 }
 
@@ -327,6 +329,23 @@ impl<Client: Copy + Eq, Reply: Copy> PomSession<Client, Reply> {
         }
     }
 
+    /// A disconnected session cannot receive an old CV response or launch
+    /// queued work after a new session appears on the same host. The actor
+    /// still completes an attempt already handed to it and releases refresh.
+    pub(crate) fn discard_disconnected(&mut self, is_live: impl Fn(Client) -> bool) {
+        if let Some(flight) = &mut self.in_flight
+            && !is_live(flight.ticket.client)
+        {
+            flight.answered = true;
+        }
+        self.queued = self.queued.filter(|ticket| is_live(ticket.client));
+    }
+
+    #[must_use]
+    pub(crate) fn active_client(&self) -> Option<Client> {
+        self.in_flight.as_ref().map(|flight| flight.ticket.client)
+    }
+
     /// Ends the request in flight as [`PomOutcome::Unavailable`] once its
     /// deadline has passed.
     #[must_use]
@@ -449,6 +468,7 @@ mod tests {
     fn read(cv: u16) -> PomJob {
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Read(
                 prepare_read(&[None; 12], true, address(), PomCv::new(cv).unwrap()).unwrap(),
             ),
@@ -458,6 +478,7 @@ mod tests {
     fn write(cv: u16, value: u8) -> PomJob {
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Write(
                 prepare_write(true, address(), PomCv::new(cv).unwrap(), value).unwrap(),
             ),
@@ -470,6 +491,7 @@ mod tests {
             panic!("the slot must be free");
         };
         assert_eq!(start.job, job);
+        assert_eq!(session.active_client(), Some(client));
         session.arm_deadline(1_000);
         start
     }
@@ -520,6 +542,7 @@ mod tests {
         let address = DccAddress::new_short(address).unwrap();
         PomJob {
             permit: LeasePermit::new(LeaseEpoch::new(1), u64::MAX),
+            power_generation: TrackPowerGeneration::new(1),
             plan: PomPlan::Read(
                 prepare_read(&[None; 12], true, address, PomCv::new(cv).unwrap()).unwrap(),
             ),
@@ -650,6 +673,52 @@ mod tests {
                 next: None,
             }
         );
+    }
+
+    #[test]
+    fn queued_pom_cannot_start_after_power_cycle_with_same_lease_epoch() {
+        let mut session = Session::new();
+        let first = start(&mut session, OWNER, 10, read(8));
+        assert_eq!(session.submit(OWNER, 10, write(29, 2)), queued());
+        let next = session
+            .complete(first.request_id, PomOutcome::Value(5))
+            .next
+            .unwrap();
+        assert_eq!(first.job.permit, next.job.permit);
+        assert!(
+            next.job
+                .is_current_power(Some(TrackPowerGeneration::new(1)))
+        );
+        assert!(!next.job.is_current_power(None));
+        assert!(
+            !next
+                .job
+                .is_current_power(Some(TrackPowerGeneration::new(3)))
+        );
+        let completion = session.complete(next.request_id, PomOutcome::Refused);
+        assert_eq!(completion.delivery.unwrap().outcome, PomOutcome::Refused);
+        assert!(completion.next.is_none());
+    }
+
+    #[test]
+    fn disconnected_client_drops_queued_write_and_old_response_but_releases_refresh() {
+        let mut session = Session::new();
+        let first = start(&mut session, OWNER, 10, read(8));
+        assert_eq!(session.submit(OWNER, 10, write(29, 2)), queued());
+        session.discard_disconnected(|client| client != OWNER);
+        assert_eq!(session.submit(OTHER, 10, read(7)), PomSubmission::Busy);
+        let completion = session.complete(first.request_id, PomOutcome::Value(5));
+        assert_eq!(completion.delivery, None);
+        assert_eq!(completion.next, None);
+        assert_eq!(
+            completion.release,
+            Some(LocoRequest::ReleasePomRefresh { address: address() })
+        );
+        assert!(session.active_client().is_none());
+        assert!(matches!(
+            session.submit(OTHER, 10, read(7)),
+            PomSubmission::Start(_)
+        ));
     }
 
     #[test]
