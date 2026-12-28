@@ -279,7 +279,9 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
             wanted,
             late,
         }) => {
-            crate::dcc::web_roster::register(uid, address.value());
+            if !crate::dcc::web_roster::register(uid, address.value()) {
+                defmt::warn!("logon: web roster full for decoder {}", uid);
+            }
             if address == wanted {
                 defmt::info!(
                     "logon: decoder {} registered on address {}",

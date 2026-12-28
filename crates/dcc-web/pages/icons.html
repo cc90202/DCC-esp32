@@ -10,18 +10,18 @@
 </head>
 <body>
 <main>
-<header><h1>DCC-A</h1></header>
+<header class="engine"><h1>DCC-A</h1>
 <label for="loco">Locomotiva</label>
-<div class="selector"><select id="loco" disabled></select><button id="refresh">Rileggi</button></div>
+<div class="selector"><select id="loco" disabled></select><button id="refresh">Rileggi</button></div></header>
 <p id="status" role="status">Lettura delle locomotive…</p>
 <section id="editor" hidden>
+<div class="fields"><div><label for="short-name">Nome breve</label><input id="short-name" readonly></div><div><label for="kind">Tipo di locomotiva</label><input id="kind" value="Non letto" readonly></div></div>
 <h2>Tasti funzione</h2>
-<p>Tocca un tasto per scegliere l’icona. La centrale mostra fino a otto icone lette dalla locomotiva.</p>
+<p>Tocca un tasto per cambiare la sua icona.</p>
 <div id="keys" class="grid"></div>
 <button id="more">Mostra altri tasti</button>
-<p class="note">La bozza viene salvata in questo browser. La scrittura sul decoder sarà disponibile in un aggiornamento.</p>
-<button id="save" class="submit">Salva bozza</button>
-<button id="discard">Scarta bozza</button>
+<div class="actions"><button id="discard">Scarta bozza</button><button id="save" class="submit">Salva bozza</button></div>
+<p class="hint">La bozza è salvata in questo browser. La scrittura sulla locomotiva sarà disponibile in un aggiornamento.</p>
 </section>
 </main>
 <dialog id="picker" aria-labelledby="title">
@@ -61,7 +61,18 @@ function bitmap(code) {
 function tile(code, fallback) {
   const button = document.createElement('button');
   if (valid(code)) button.append(bitmap(code));
-  button.append(valid(code) ? names[slot(code)] : fallback);
+  else {
+    button.className = 'empty';
+    const plus = document.createElement('span');
+    plus.className = 'plus';
+    plus.setAttribute('aria-hidden', 'true');
+    plus.textContent = '+';
+    button.append(plus);
+  }
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = valid(code) ? names[slot(code)] : fallback;
+  button.append(name);
   return button;
 }
 
@@ -114,9 +125,14 @@ function choices() {
   if (!container.childElementCount) container.textContent = 'Nessuna icona trovata.';
 }
 
+function shortName(hex) {
+  return new TextDecoder().decode(Uint8Array.from(hex.match(/../g), b => parseInt(b, 16))).replace(/\0.*$/s,'').trim();
+}
+
 function select(id) {
   uid = id;
   const row = locos.get(id);
+  byId('short-name').value = shortName(row[2]) || 'Non letto';
   known = new Map();
   for (let i = 0; i < row[3].length; i += 4) {
     known.set(parseInt(row[3].slice(i, i + 2), 16), parseInt(row[3].slice(i + 2, i + 4), 16));
@@ -158,9 +174,9 @@ async function refresh() {
     byId('loco').replaceChildren();
     for (const row of rows) {
       const [id, address, hex] = row;
-      const name = new TextDecoder().decode(Uint8Array.from(hex.match(/../g), b => parseInt(b, 16))).replace(/\0.*$/s,'').trim();
+      const name = shortName(hex);
       locos.set(id, row);
-      byId('loco').add(new Option((name || 'Locomotiva') + ' · ' + address, id));
+      byId('loco').add(new Option((name || 'Locomotiva') + ' · ' + String(address).padStart(3, '0'), id));
     }
     if (!locos.size) { uid = null; dirty = false; message('Nessuna locomotiva riconosciuta. Accendi il binario e premi Rileggi.'); return; }
     byId('loco').disabled = false;

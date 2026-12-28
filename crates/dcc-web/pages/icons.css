@@ -1,51 +1,147 @@
-main, dialog {
-  width: min(100%, 620px);
+body {
+  padding: 18px 12px;
 }
 
-.selector {
+main, dialog {
+  width: min(100%, 660px);
+  padding: 22px;
+  overflow-wrap: normal;
+}
+
+.engine {
+  padding: 18px 20px;
+  margin-bottom: 18px;
+  background: #242825;
+  color: white;
+  border-radius: 12px;
+}
+
+.engine h1 {
+  margin-bottom: 14px;
+  font: 600 14px monospace;
+}
+
+.engine label {
+  color: #d5dad6;
+}
+
+.selector, .actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-select, input {
-  width: 100%;
+.selector button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.engine select {
+  flex: 1;
   min-width: 0;
-  padding: 10px;
-  font: inherit;
+  height: 44px;
+  border: 0;
+  border-bottom: 1px solid #707570;
+  background: #242825;
+  color: white;
+  font: 600 24px system-ui, sans-serif;
+}
+
+.engine button {
+  border-color: #707570;
+  background: transparent;
+  color: white;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 22px;
+}
+
+input {
+  width: 100%;
+  margin-top: 5px;
+  padding: 10px 12px;
+}
+
+h2 {
+  margin: 0;
+  font-size: 20px;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin: 12px 0;
 }
 
 .grid button {
+  position: relative;
   display: grid;
   place-items: center;
   align-content: center;
-  min-height: 100px;
+  gap: 5px;
+  min-height: 110px;
+  padding: 18px 6px 6px;
+  line-height: 1.25;
 }
 
 .grid b {
-  justify-self: start;
+  position: absolute;
+  top: 7px;
+  left: 7px;
   color: var(--muted);
+  font: 12px monospace;
 }
 
 canvas {
-  width: 42px;
-  height: 42px;
+  width: 46px;
+  height: 46px;
   image-rendering: pixelated;
 }
 
+.empty {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.plus {
+  font-size: 30px;
+  font-weight: 300;
+}
+
+#more {
+  border: 0;
+  padding-inline: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.actions {
+  margin-top: 16px;
+}
+
+.actions button {
+  flex: 1;
+}
+
+.actions .submit {
+  flex: 2;
+}
+
+.hint {
+  font-size: 13px;
+}
+
 dialog {
-  max-width: 96vw;
+  width: min(94vw, 600px);
   max-height: 90dvh;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 16px;
 }
 
 dialog::backdrop {
@@ -53,10 +149,21 @@ dialog::backdrop {
 }
 
 #choices {
-  max-height: 52dvh;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr));
+  max-height: 48dvh;
   overflow-y: auto;
 }
 
-#save, #discard {
-  margin-top: 8px;
+@media (width <= 440px) {
+  main, dialog {
+    padding: 18px;
+  }
+
+  .fields {
+    grid-template-columns: 1fr;
+  }
+
+  #keys {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

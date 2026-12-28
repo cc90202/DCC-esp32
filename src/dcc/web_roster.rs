@@ -12,24 +12,26 @@ pub(crate) fn clear() {
     critical_section::with(|cs| LOCOS.borrow_ref_mut(cs).clear());
 }
 
-pub(crate) fn register(uid: DecoderUid, address: u16) {
+pub(crate) fn register(uid: DecoderUid, address: u16) -> bool {
     critical_section::with(|cs| {
         let mut locos = LOCOS.borrow_ref_mut(cs);
         if locos
             .iter()
             .any(|(old, item)| *old == uid && item.address == address)
         {
-            return;
+            return true;
         }
         locos.retain(|(old, info)| *old != uid && info.address != address);
-        let _ = locos.push((
-            uid,
-            LocoInfo {
-                address,
-                ..Default::default()
-            },
-        ));
-    });
+        locos
+            .push((
+                uid,
+                LocoInfo {
+                    address,
+                    ..Default::default()
+                },
+            ))
+            .is_ok()
+    })
 }
 
 pub(crate) fn observed(uid: DecoderUid, info: LocoInfo) {
