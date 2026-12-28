@@ -19,6 +19,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Body media type.
 #[derive(Clone, Copy)]
 pub(super) enum Content {
+    #[cfg(feature = "dcc-a")]
+    Binary,
     Html,
     Json,
 }
@@ -26,6 +28,8 @@ pub(super) enum Content {
 impl Content {
     const fn mime(self) -> &'static str {
         match self {
+            #[cfg(feature = "dcc-a")]
+            Self::Binary => "application/octet-stream",
             Self::Html => "text/html; charset=utf-8",
             Self::Json => "application/json",
         }
@@ -52,6 +56,15 @@ pub(super) async fn send(
     content: Content,
     body: &str,
 ) -> Result<(), Error> {
+    send_bytes(socket, status, content, body.as_bytes()).await
+}
+
+pub(super) async fn send_bytes(
+    socket: &mut TcpSocket<'_>,
+    status: Status,
+    content: Content,
+    body: &[u8],
+) -> Result<(), Error> {
     // Status line and five fixed headers.
     let mut head = heapless::String::<256>::new();
     write!(head, "HTTP/1.1 {} {}\r\n", status.code(), status.reason())
@@ -63,7 +76,7 @@ pub(super) async fn send(
     )
     .map_err(|_| Error::Internal)?;
     let deadline = Instant::now() + WRITE_TIMEOUT;
-    for bytes in [head.as_bytes(), body.as_bytes()] {
+    for bytes in [head.as_bytes(), body] {
         io(deadline, embedded_io_async::Write::write_all(socket, bytes)).await?;
     }
     io(deadline, socket.flush()).await

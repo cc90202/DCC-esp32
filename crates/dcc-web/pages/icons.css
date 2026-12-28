@@ -1,0 +1,62 @@
+main, dialog {
+  width: min(100%, 620px);
+}
+
+.selector {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+select, input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  font: inherit;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.grid button {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  min-height: 100px;
+}
+
+.grid b {
+  justify-self: start;
+  color: var(--muted);
+}
+
+canvas {
+  width: 42px;
+  height: 42px;
+  image-rendering: pixelated;
+}
+
+dialog {
+  max-width: 96vw;
+  max-height: 90dvh;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+dialog::backdrop {
+  background: #14141466;
+}
+
+#choices {
+  max-height: 52dvh;
+  overflow-y: auto;
+}
+
+#save, #discard {
+  margin-top: 8px;
+}

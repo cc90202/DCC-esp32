@@ -107,7 +107,7 @@ const SELECT_SHORT_INFO: u8 = 0xff;
 /// A change in the decoder table worth telling the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LogonEvent {
-    Metadata(LocoInfo),
+    Metadata(DecoderUid, LocoInfo),
     /// The decoder now answers to `address`, which differs from `wanted`
     /// when that one was taken. `late` when it came well after the track was
     /// powered: a locomotive just put on the rails.
@@ -327,10 +327,10 @@ impl LogonTable {
                 None
             }
             LogonAnswer::Data(command, bytes) => {
-                self.take_answered(command)?;
+                let entry = self.take_answered(command)?;
                 let info = self.reader.as_mut()?.data(command, bytes)?;
                 self.reader = None;
-                Some(LogonEvent::Metadata(info))
+                Some(LogonEvent::Metadata(self.entries[entry].uid, info))
             }
             LogonAnswer::Confirmed => {
                 let entry = self.take_answered(LogonCommand::Assign)?;
@@ -606,7 +606,7 @@ impl LogonTable {
         if matches!(command, LogonCommand::ReadBlock | LogonCommand::GetData) {
             let info = self.reader.as_mut()?.failed()?;
             self.reader = None;
-            return Some(LogonEvent::Metadata(info));
+            return Some(LogonEvent::Metadata(self.entries[entry].uid, info));
         }
         let entry = &mut self.entries[entry];
         entry.attempts_left = entry.attempts_left.saturating_sub(1);
@@ -759,7 +759,7 @@ mod tests {
         answer(&mut table, LogonAnswer::Data(LogonCommand::ReadBlock, data));
         assert_eq!(send(&mut table), Some(DccPacket::GetData { start: true }));
         let crc = dcc_protocol::logon::crc8_seeded(4, &data);
-        let Some(LogonEvent::Metadata(info)) = answer(
+        let Some(LogonEvent::Metadata(_, info)) = answer(
             &mut table,
             LogonAnswer::Data(LogonCommand::GetData, [crc, 0, 0, 0, 0, 0]),
         ) else {
@@ -798,7 +798,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Some(LogonEvent::Metadata(LocoInfo { address: 3, .. }))
+            Some(LogonEvent::Metadata(_, LocoInfo { address: 3, .. }))
         ));
         assert_eq!(send(&mut table), None);
         assert_eq!(table.entries[0].stage, Stage::Assigned);

@@ -3,7 +3,7 @@
 
 /// Bytes per packed monochrome symbol.
 pub const BYTES: usize = 24 * 3;
-static CATALOG: &[u8; 143 * BYTES] = include_bytes!("tn218.bin");
+pub(crate) static CATALOG: &[u8; 143 * BYTES] = include_bytes!("tn218.bin");
 
 /// TN-218 railway codes, excluding road vehicles and reserved entries.
 #[must_use]

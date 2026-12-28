@@ -97,6 +97,13 @@ build the firmware with `cargo build-esp-release --features dcc-a`.
 See [issue #52](https://github.com/cc90202/DCC-esp32/issues/52) for progress
 and remaining compatibility checks.
 
+Open `http://<station-address>/dcc-a` on the station's Wi-Fi network to
+select a registered decoder and prepare function icon assignments. The page
+shows the short name and up to eight icons reported by the background reader.
+Other assignments are labelled “Non letta”. The picker covers 143 TN-218
+icons and F0–F68. **Salva bozza** saves only your edits in this browser,
+keyed by decoder UID. Decoder writes and readback are tracked in #95.
+
 ## Hardware documentation
 
 Read this before wiring or powering anything:

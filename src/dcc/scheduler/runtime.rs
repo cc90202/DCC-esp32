@@ -279,6 +279,7 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
             wanted,
             late,
         }) => {
+            crate::dcc::web_roster::register(uid, address.value());
             if address == wanted {
                 defmt::info!(
                     "logon: decoder {} registered on address {}",
@@ -301,7 +302,8 @@ fn report_logon_event(event: Option<LogonEvent>, display: DisplaySender) {
                     .ok();
             }
         }
-        Some(LogonEvent::Metadata(info)) => {
+        Some(LogonEvent::Metadata(uid, info)) => {
+            crate::dcc::web_roster::observed(uid, info);
             if info.name[0] != 0 || info.icons[0].is_some() {
                 display.try_send(DisplayEvent::LocoInfo(info)).ok();
             }

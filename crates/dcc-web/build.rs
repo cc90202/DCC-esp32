@@ -21,12 +21,17 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=pages");
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
-    for page in ["wifi", "update", "invalid", "saved", "save-error"] {
+    for page in ["wifi", "update", "icons", "invalid", "saved", "save-error"] {
         let html = fs::read_to_string(format!("pages/{page}.html"))?;
         let html = inline_stylesheet(&html, "common.css")?;
-        let html = if matches!(page, "wifi" | "update") {
+        let html = if matches!(page, "wifi" | "update" | "icons") {
             let html = inline_stylesheet(&html, "forms.css")?;
             inline_stylesheet(&html, &format!("{page}.css"))?
+        } else {
+            html
+        };
+        let html = if page == "icons" {
+            html.replace("/* ICON_NAMES */[]", include_str!("pages/icon-names.json"))
         } else {
             html
         };

@@ -194,6 +194,8 @@ impl SchedulerCore {
     /// Remember that the track is without power: decoders forget their
     /// registration and the next power-on must hold off RailCom cutouts.
     pub(super) fn track_cut(&mut self) {
+        #[cfg(all(feature = "dcc-a", target_arch = "riscv32"))]
+        crate::dcc::web_roster::clear();
         self.track_was_cut = true;
         #[cfg(feature = "dcc-a")]
         self.probe.power_off();
