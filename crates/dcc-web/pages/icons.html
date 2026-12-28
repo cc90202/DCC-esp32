@@ -133,6 +133,7 @@ function shortName(hex) {
 
 function select(id) {
   uid = id;
+  byId('verify-result').classList.remove('ready');
   byId('verify-result').textContent = '';
   const row = locos.get(id);
   dirty = false;
@@ -204,6 +205,7 @@ byId('verify').onclick = async () => {
   const button = byId('verify');
   const status = byId('verify-result');
   button.disabled = byId('refresh').disabled = byId('loco').disabled = true;
+  status.classList.remove('ready');
   status.textContent = 'Verifica della locomotiva…';
   try {
     const response = await fetch('/dcc-a/check', {
@@ -211,6 +213,7 @@ byId('verify').onclick = async () => {
     });
     if (!response.ok) throw Error();
     const {result} = await response.json();
+    status.classList.toggle('ready', result === 'ready');
     status.textContent = ({
       ready:'La locomotiva accetta la scrittura. Verifica conclusa senza modifiche.',
       busy:'Centrale occupata. Riprova.',

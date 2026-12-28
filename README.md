@@ -111,7 +111,9 @@ SET_DATA_END before transferring any data. A positive acknowledgement and
 an incomplete-block response reporting zero received bytes are required.
 The check does not create authorization for a later write.
 
-The future write operation must be enforced by the scheduler. Require a
+Pressing the future write button must start a fresh admission check
+automatically, even if the manual check was skipped or succeeded earlier.
+The scheduler must enforce this for every request. Require a
 passed compatibility probe, a currently assigned DCC-A UID, a successful
 fresh read of the complete icon data space and a positive RailCom response
 to SELECT WriteBlock for that UID before sending any SET_DATA packet.
