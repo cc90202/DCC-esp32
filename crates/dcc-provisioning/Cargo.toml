@@ -14,7 +14,6 @@ workspace = true
 defmt = ["dep:defmt"]
 
 [dependencies]
-dcc-web          = { workspace = true }
 defmt            = { workspace = true, optional = true }
 embedded-storage = { workspace = true }
 heapless         = { workspace = true }
