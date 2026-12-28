@@ -8,3 +8,6 @@ description = "Self-contained browser pages for the DCC command station."
 
 [lints]
 workspace = true
+
+[build-dependencies]
+minifier = { version = "0.5.0", default-features = false }

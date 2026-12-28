@@ -7,11 +7,11 @@ pub const SETUP_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/wifi.html")
 pub const UPDATE_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/update.html"));
 
 /// Response to invalid Wi-Fi credentials.
-pub const INVALID_FORM_PAGE: &str = include_str!("../pages/invalid.html");
+pub const INVALID_FORM_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/invalid.html"));
 /// Response sent before rebooting with new credentials.
-pub const SAVE_OK_PAGE: &str = include_str!("../pages/saved.html");
+pub const SAVE_OK_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/saved.html"));
 /// Response after a failed flash write.
-pub const SAVE_ERROR_PAGE: &str = include_str!("../pages/save-error.html");
+pub const SAVE_ERROR_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/save-error.html"));
 
 #[cfg(test)]
 mod tests {
@@ -27,7 +27,7 @@ mod tests {
             SAVE_ERROR_PAGE,
         ] {
             assert!(page.contains("<style>"));
-            for external in ["common.css", "stylesheet", "src=", "http://", "https://"] {
+            for external in [".css", "stylesheet", "src=", "http://", "https://"] {
                 assert!(
                     !page.contains(external),
                     "unexpected reference to {external}"
@@ -35,7 +35,7 @@ mod tests {
             }
         }
         for page in [SETUP_PAGE, UPDATE_PAGE] {
-            assert!(page.contains(include_str!("../pages/common.css")));
+            assert!(page.contains("--accent:#0f6b4f"));
         }
     }
 
