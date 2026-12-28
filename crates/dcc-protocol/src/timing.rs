@@ -46,7 +46,7 @@ const LONGEST_PACKET_PULSES: usize = PREAMBLE_BITS + LONGEST_TAIL_PULSES;
 ///
 /// At least the pulses of the longest packet ([`DCC_MAX_PACKET_BYTES`] bytes
 /// after [`PREAMBLE_BITS`] preamble bits); the margin above that is spare.
-pub const DCC_MAX_PACKET_PULSES: usize = 128;
+pub const DCC_MAX_PACKET_PULSES: usize = 140;
 
 /// Capacity of the pulse buffer that holds the variable packet tail alone:
 /// the start bit, the data bytes with their separators, and the end bit.

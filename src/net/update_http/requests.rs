@@ -63,8 +63,10 @@ pub(super) async fn handle(stack: Stack<'static>, socket: &mut TcpSocket<'_>) ->
             )
             .await
         }
+        #[cfg(feature = "dcc-a")]
+        Route::IconCheck => icon_check(socket, &mut body, start + HEAD_TIMEOUT).await,
         #[cfg(not(feature = "dcc-a"))]
-        Route::Icons | Route::Locos | Route::Bitmaps => {
+        Route::Icons | Route::Locos | Route::Bitmaps | Route::IconCheck => {
             reply::error(socket, Error::Unavailable).await
         }
         Route::Page => reply::send(socket, Status::Ok, Content::Html, dcc_web::UPDATE_PAGE).await,
@@ -96,6 +98,33 @@ pub(super) async fn handle(stack: Stack<'static>, socket: &mut TcpSocket<'_>) ->
             upload(socket, &mut body, &head, guard, admitted, start).await
         }
     }
+}
+
+#[cfg(feature = "dcc-a")]
+async fn icon_check(
+    socket: &mut TcpSocket<'_>,
+    body: &mut Body,
+    deadline: Instant,
+) -> Result<(), Error> {
+    use crate::dcc::write_check::{self, Result as CheckResult};
+    let mut bytes = [0; 12];
+    body.read_exact(socket, &mut bytes, deadline).await?;
+    if socket.recv_queue() != 0 {
+        return reply::error(socket, RequestError::Malformed.into()).await;
+    }
+    let Some(uid) = write_check::parse_uid(bytes) else {
+        return reply::error(socket, RequestError::Malformed.into()).await;
+    };
+    let result = write_check::check(uid).await;
+    let json = match result {
+        CheckResult::Ready => r#"{"result":"ready"}"#,
+        CheckResult::Busy => r#"{"result":"busy"}"#,
+        CheckResult::Unavailable => r#"{"result":"unavailable"}"#,
+        CheckResult::Unreadable => r#"{"result":"unreadable"}"#,
+        CheckResult::Rejected => r#"{"result":"rejected"}"#,
+        CheckResult::Unconfirmed => r#"{"result":"unconfirmed"}"#,
+    };
+    reply::send(socket, Status::Ok, Content::Json, json).await
 }
 
 /// Releases the lock over a package refused before any flash write, and

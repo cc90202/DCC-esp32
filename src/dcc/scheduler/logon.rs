@@ -24,9 +24,11 @@ use embassy_time::{Duration, Instant};
 use heapless::Vec;
 
 mod reader;
+mod write_check;
 use reader::Reader;
 
 use super::{DecoderUid, LogonAnswer};
+use crate::dcc::write_check::{Request as CheckRequest, Result as CheckResult};
 use crate::system_status::{AddressConflict, LocoInfo, LogonStatus};
 
 /// Decoders the table follows. Above the 12 locomotive slots, so a decoder
@@ -242,7 +244,23 @@ struct InFlight {
     deadline: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+enum CheckPhase {
+    Reading,
+    Selecting(u16),
+    Closing(CheckResult),
+}
+
+#[derive(Clone, Copy)]
+struct WriteCheck {
+    request: CheckRequest,
+    entry: usize,
+    phase: CheckPhase,
+}
+
 pub(super) struct LogonTable {
+    check: Option<WriteCheck>,
+    check_result: Option<(u32, CheckResult)>,
     reader: Option<Reader>,
     /// Entries are never removed, only reused while none of their commands
     /// is awaited, so an index stays valid.
@@ -266,6 +284,8 @@ impl LogonTable {
     /// `session_seed`.
     pub(super) const fn new(station_id: u16, session_seed: u8) -> Self {
         Self {
+            check: None,
+            check_result: None,
             reader: None,
             entries: Vec::new(),
             in_flight: None,
@@ -278,6 +298,7 @@ impl LogonTable {
     /// Starts a new session: the track has just been powered, and every
     /// decoder on it logs on again.
     pub(super) fn start_session(&mut self, now: Instant) {
+        self.finish_check(CheckResult::Unavailable);
         self.reader = None;
         self.session = self.session.wrapping_add(SESSION_STEP);
         self.in_flight = None;
@@ -330,15 +351,22 @@ impl LogonTable {
                 self.reader.as_mut()?.ack();
                 None
             }
+            LogonAnswer::WriteAck => {
+                self.write_selected(CheckResult::Ready);
+                None
+            }
+            LogonAnswer::WriteNack => {
+                self.write_selected(CheckResult::Rejected);
+                None
+            }
+            LogonAnswer::Data(LogonCommand::SetDataEnd, bytes) => {
+                self.write_closed(bytes);
+                None
+            }
             LogonAnswer::Data(command, bytes) => {
                 let entry = self.take_answered(command)?;
                 let result = self.reader.as_mut()?.data(command, bytes)?;
-                self.reader = None;
-                Some(LogonEvent::Metadata {
-                    uid: self.entries[entry].uid,
-                    info: result.info,
-                    icons_read: result.icons_read,
-                })
+                self.read_finished(entry, &result)
             }
             LogonAnswer::Confirmed => {
                 let entry = self.take_answered(LogonCommand::Assign)?;
@@ -432,6 +460,9 @@ impl LogonTable {
         if self.in_flight.is_some() {
             return None;
         }
+        if self.check.is_some() {
+            return self.check_packet(now);
+        }
         let Some((index, &entry)) = self
             .entries
             .iter()
@@ -517,6 +548,7 @@ impl LogonTable {
     ///
     /// For a track that lost power under the decoder that was answering.
     pub(super) fn suspend(&mut self) {
+        self.finish_check(CheckResult::Unavailable);
         if let Some(reader) = self.reader.take() {
             self.entries[reader.index].read_started = false;
             self.in_flight = None;
@@ -612,14 +644,19 @@ impl LogonTable {
         command: LogonCommand,
         now: Instant,
     ) -> Option<LogonEvent> {
+        if command == LogonCommand::WriteBlock {
+            if let Some(check) = &mut self.check {
+                check.phase = CheckPhase::Closing(CheckResult::Unconfirmed);
+            }
+            return None;
+        }
+        if command == LogonCommand::SetDataEnd {
+            self.finish_check(CheckResult::Unconfirmed);
+            return None;
+        }
         if matches!(command, LogonCommand::ReadBlock | LogonCommand::GetData) {
             let result = self.reader.as_mut()?.failed()?;
-            self.reader = None;
-            return Some(LogonEvent::Metadata {
-                uid: self.entries[entry].uid,
-                info: result.info,
-                icons_read: result.icons_read,
-            });
+            return self.read_finished(entry, &result);
         }
         let entry = &mut self.entries[entry];
         entry.attempts_left = entry.attempts_left.saturating_sub(1);
@@ -720,6 +757,7 @@ mod tests {
     /// Hands out the next packet and puts it on the track.
     fn send(table: &mut LogonTable) -> Option<DccPacket> {
         let packet = table.next_packet(START)?;
+        assert!(table.authorize_check_packet(packet, START));
         table.packet_emitted(packet, START);
         Some(packet)
     }
@@ -736,6 +774,152 @@ mod tests {
         table.on_answer(LogonAnswer::WantsAddress(wanted, 0), START, in_use);
         assert!(matches!(send(table), Some(DccPacket::LogonAssign { .. })));
         table.on_answer(LogonAnswer::Confirmed, START, in_use)
+    }
+
+    fn table_ready_for_check() -> LogonTable {
+        let mut table = LogonTable::new(STATION, 0);
+        table.start_session(START);
+        assert!(matches!(
+            send(&mut table),
+            Some(DccPacket::LogonEnable { .. })
+        ));
+        table.on_answer(LogonAnswer::Announced(uid(1)), START, nothing_driven);
+        assert_eq!(send(&mut table), Some(select(1)));
+        table.on_answer(
+            LogonAnswer::WantsAddress(short(3), 16),
+            START,
+            nothing_driven,
+        );
+        assert_eq!(send(&mut table), Some(assign(1, short(3))));
+        table.on_answer(LogonAnswer::Confirmed, START, nothing_driven);
+        table
+    }
+
+    fn check_select(table: &mut LogonTable) {
+        let req = CheckRequest {
+            id: 7,
+            uid: uid(1),
+            deadline: START + Duration::from_secs(8),
+        };
+        assert_eq!(table.start_check(req, START), Ok(()));
+        assert_eq!(table.start_check(req, START), Err(CheckResult::Busy));
+        assert!(matches!(
+            send(table),
+            Some(DccPacket::ReadBlock { space: 4, .. })
+        ));
+        table.on_answer(LogonAnswer::BlockAck, START, nothing_driven);
+        assert_eq!(send(table), Some(DccPacket::GetData { start: true }));
+        let crc = dcc_protocol::logon::crc8_seeded(4, &[0]);
+        table.on_answer(
+            LogonAnswer::Data(LogonCommand::GetData, [0, crc, 0, 0, 0, 0]),
+            START,
+            nothing_driven,
+        );
+        assert_eq!(
+            send(table),
+            Some(DccPacket::WriteBlock {
+                manufacturer_id: 145,
+                decoder_id: 1,
+                space: 4,
+                size: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn check_requires_positive_ack_and_confirmed_abort_without_data() {
+        for (ack, result) in [
+            (LogonAnswer::WriteAck, CheckResult::Ready),
+            (LogonAnswer::WriteNack, CheckResult::Rejected),
+            (
+                LogonAnswer::Unanswered(LogonCommand::WriteBlock),
+                CheckResult::Unconfirmed,
+            ),
+        ] {
+            let mut table = table_ready_for_check();
+            check_select(&mut table);
+            table.on_answer(ack, START, nothing_driven);
+            if ack != LogonAnswer::WriteNack {
+                assert_eq!(send(&mut table), Some(DccPacket::SetDataEnd));
+                table.on_answer(
+                    LogonAnswer::Data(LogonCommand::SetDataEnd, [2, 0, 0, 0, 0, 0]),
+                    START,
+                    nothing_driven,
+                );
+            }
+            assert_eq!(table.take_check_result(), Some((7, result)));
+        }
+        let mut table = table_ready_for_check();
+        check_select(&mut table);
+        table.on_answer(LogonAnswer::WriteAck, START, nothing_driven);
+        assert_eq!(send(&mut table), Some(DccPacket::SetDataEnd));
+        table.on_answer(
+            LogonAnswer::Data(LogonCommand::SetDataEnd, [1, 0, 0, 0, 0, 0]),
+            START,
+            nothing_driven,
+        );
+        assert_eq!(
+            table.take_check_result(),
+            Some((7, CheckResult::Unconfirmed))
+        );
+    }
+
+    #[test]
+    fn preflight_never_selects_after_a_failed_read_or_reannouncement() {
+        let req = CheckRequest {
+            id: 8,
+            uid: uid(1),
+            deadline: START + Duration::from_secs(8),
+        };
+        let mut table = table_ready_for_check();
+        assert_eq!(table.start_check(req, START), Ok(()));
+        for _ in 0..2 {
+            assert!(matches!(
+                send(&mut table),
+                Some(DccPacket::ReadBlock { .. })
+            ));
+            table.on_answer(
+                LogonAnswer::Unanswered(LogonCommand::ReadBlock),
+                START,
+                nothing_driven,
+            );
+        }
+        assert_eq!(
+            table.take_check_result(),
+            Some((8, CheckResult::Unreadable))
+        );
+
+        let mut table = table_ready_for_check();
+        table.start_check(req, START).unwrap();
+        assert!(matches!(
+            send(&mut table),
+            Some(DccPacket::ReadBlock { .. })
+        ));
+        let crc = dcc_protocol::logon::crc8_seeded(4, &[0]);
+        table.on_answer(
+            LogonAnswer::Data(LogonCommand::ReadBlock, [0, crc, 0, 0, 0, 0]),
+            START,
+            nothing_driven,
+        );
+        let packet = table.next_packet(START).unwrap();
+        assert!(matches!(packet, DccPacket::WriteBlock { .. }));
+        table.on_answer(LogonAnswer::Announced(uid(1)), START, nothing_driven);
+        assert!(!table.authorize_check_packet(packet, START));
+        assert_eq!(
+            table.take_check_result(),
+            Some((8, CheckResult::Unavailable))
+        );
+    }
+
+    #[test]
+    fn check_cancels_if_the_track_is_cut_before_abort_confirmation() {
+        let mut table = table_ready_for_check();
+        check_select(&mut table);
+        table.suspend();
+        assert_eq!(
+            table.take_check_result(),
+            Some((7, CheckResult::Unavailable))
+        );
     }
 
     #[test]

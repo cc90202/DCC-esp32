@@ -547,6 +547,16 @@ impl SlotManager {
         true
     }
 
+    /// Discard a queued verification packet when its operation is cancelled.
+    #[cfg(feature = "dcc-a")]
+    pub(crate) fn discard_write_check_packet(&mut self) {
+        if self.pending_railcom_telemetry.is_some_and(|packet| {
+            matches!(packet, DccPacket::WriteBlock { .. } | DccPacket::SetDataEnd)
+        }) {
+            self.pending_railcom_telemetry = None;
+        }
+    }
+
     /// Whether no telemetry packet waits for its turn.
     #[cfg(feature = "dcc-a")]
     #[must_use]

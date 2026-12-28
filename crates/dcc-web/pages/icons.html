@@ -20,6 +20,8 @@
 <p>Tocca un tasto per cambiare la sua icona.</p>
 <div id="keys" class="grid"></div>
 <button id="more">Mostra altri tasti</button>
+<button id="verify">Verifica scrittura</button>
+<p id="verify-result" role="status"></p>
 <div class="actions"><button id="discard">Scarta bozza</button><button id="save" class="submit">Salva bozza</button></div>
 <p class="hint">La bozza è salvata in questo browser. La scrittura sulla locomotiva sarà disponibile in un aggiornamento.</p>
 </section>
@@ -131,6 +133,7 @@ function shortName(hex) {
 
 function select(id) {
   uid = id;
+  byId('verify-result').textContent = '';
   const row = locos.get(id);
   dirty = false;
   byId('editor').hidden = row[4] !== true;
@@ -197,6 +200,28 @@ byId('loco').onchange = () => {
 };
 byId('more').onclick = () => { const first = visible; visible = Math.min(69, visible + 6); keys(); byId('keys').children[first].focus(); };
 byId('refresh').onclick = refresh;
+byId('verify').onclick = async () => {
+  const button = byId('verify');
+  const status = byId('verify-result');
+  button.disabled = byId('refresh').disabled = byId('loco').disabled = true;
+  status.textContent = 'Verifica della locomotiva…';
+  try {
+    const response = await fetch('/dcc-a/check', {
+      method:'POST', headers:{'X-DCC-A':'1'}, body:uid, signal:AbortSignal.timeout(12000)
+    });
+    if (!response.ok) throw Error();
+    const {result} = await response.json();
+    status.textContent = ({
+      ready:'La locomotiva accetta la scrittura. Verifica conclusa senza modifiche.',
+      busy:'Centrale occupata. Riprova.',
+      unavailable:'Locomotiva non disponibile o incompatibile.',
+      unreadable:'Impossibile leggere le icone della locomotiva.',
+      rejected:'La locomotiva ha rifiutato la scrittura.',
+      unconfirmed:'Verifica non riuscita. Riprova.'
+    })[result] || 'Verifica non riuscita.';
+  } catch { status.textContent = 'Verifica non riuscita. Riprova.'; }
+  finally { button.disabled = byId('refresh').disabled = byId('loco').disabled = false; }
+};
 byId('close').onclick = () => byId('picker').close();
 byId('search').oninput = choices;
 byId('reset-key').onclick = () => choose(undefined);

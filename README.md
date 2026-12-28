@@ -105,6 +105,12 @@ empty block. Other assignments are labelled “Non letta”. The picker covers 1
 icons and F0–F68. **Salva bozza** saves only your edits in this browser,
 keyed by decoder UID. Decoder writes and readback are tracked in #95.
 
+Use **Verifica scrittura** to request a fresh read of the complete icon
+block, select its UID with RCN-218 WriteBlock and close the selection with
+SET_DATA_END before transferring any data. A positive acknowledgement and
+an incomplete-block response reporting zero received bytes are required.
+The check does not create authorization for a later write.
+
 The future write operation must be enforced by the scheduler. Require a
 passed compatibility probe, a currently assigned DCC-A UID, a successful
 fresh read of the complete icon data space and a positive RailCom response

@@ -124,6 +124,10 @@ pub enum LogonCommand {
     ReadBlock,
     /// GET_DATA_START or GET_DATA_CONT.
     GetData,
+    /// SELECT with the WriteBlock subcommand.
+    WriteBlock,
+    /// SET_DATA_END.
+    SetDataEnd,
 }
 
 /// Validated two-bit RCN-218 automatic-logon group.

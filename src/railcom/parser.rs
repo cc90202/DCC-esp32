@@ -304,6 +304,8 @@ pub struct RailcomDecoderState {
 #[cfg_attr(target_arch = "riscv32", derive(defmt::Format))]
 pub enum RailcomLogonResponse {
     BlockAck,
+    WriteAck,
+    WriteNack,
     Data(LogonCommand, [u8; 6]),
     DecoderId(RailcomLogonId),
     Select(RailcomLogonSelect),
@@ -536,6 +538,40 @@ const SHORT_INFO_MARKER_MASK: u8 = 0xc0;
 /// Their value in a short info: bit 7 set, bit 6 reserved as 0.
 const SHORT_INFO_MARKER: u8 = 0x80;
 
+/// A block-control response must occupy both channels in full.
+fn block_control_response(
+    command: LogonCommand,
+    channel1: &[u8],
+    channel2: &[u8],
+) -> Option<RailcomLogonResponse> {
+    let all_ack = || {
+        channel1
+            .iter()
+            .chain(channel2)
+            .all(|&b| matches!(decode_4_of_8(b), DecodedSymbol::Ack))
+    };
+    match command {
+        LogonCommand::ReadBlock if all_ack() => Some(RailcomLogonResponse::BlockAck),
+        LogonCommand::WriteBlock if all_ack() => Some(RailcomLogonResponse::WriteAck),
+        LogonCommand::WriteBlock
+            if channel1
+                .iter()
+                .chain(channel2)
+                .all(|&b| matches!(decode_4_of_8(b), DecodedSymbol::Nack)) =>
+        {
+            Some(RailcomLogonResponse::WriteNack)
+        }
+        LogonCommand::None
+        | LogonCommand::Enable
+        | LogonCommand::Select
+        | LogonCommand::Assign
+        | LogonCommand::ReadBlock
+        | LogonCommand::GetData
+        | LogonCommand::WriteBlock
+        | LogonCommand::SetDataEnd => None,
+    }
+}
+
 /// Reads the 48-bit answer to the logon `command` sent before the cutout.
 ///
 /// RCN-218 gives each command its own answer: a decoder id to an enable
@@ -554,13 +590,8 @@ pub fn parse_logon_answer(
         });
     }
 
-    if command == LogonCommand::ReadBlock
-        && channel1_raw
-            .iter()
-            .chain(channel2_raw)
-            .all(|&b| matches!(decode_4_of_8(b), DecodedSymbol::Ack))
-    {
-        return Ok(RailcomLogonResponse::BlockAck);
+    if let Some(response) = block_control_response(command, channel1_raw, channel2_raw) {
+        return Ok(response);
     }
     let mut useful_bits = 0u64;
     for &byte in channel1_raw.iter().chain(channel2_raw.iter()) {
@@ -582,11 +613,11 @@ pub fn parse_logon_answer(
     )]
     let id = (useful_bits >> 44) as u8;
     match command {
-        LogonCommand::GetData | LogonCommand::ReadBlock => {
+        LogonCommand::GetData | LogonCommand::ReadBlock | LogonCommand::SetDataEnd => {
             let [_, _, a, b, c, d, e, f] = useful_bits.to_be_bytes();
             Ok(RailcomLogonResponse::Data(command, [a, b, c, d, e, f]))
         }
-        LogonCommand::None => Err(ParseError::UnexpectedLogonAnswer(id)),
+        LogonCommand::None | LogonCommand::WriteBlock => Err(ParseError::UnexpectedLogonAnswer(id)),
         LogonCommand::Enable if id == ID_DECODER_UNIQUE => {
             Ok(RailcomLogonResponse::DecoderId(RailcomLogonId {
                 manufacturer_id: ((useful_bits >> 32) & 0x0fff) as u16,
@@ -1330,6 +1361,33 @@ mod tests {
 
     fn short_info_for_test(address: [u8; 2]) -> [u8; 8] {
         encode_bytes_for_test(short_info_bytes_for_test(address))
+    }
+
+    #[test]
+    fn write_check_accepts_only_complete_ack_or_nack_and_preserves_end_status() {
+        assert_eq!(
+            parse_logon_answer(LogonCommand::WriteBlock, &[ACK_1_CODE; 2], &[ACK_2_CODE; 6]),
+            Ok(RailcomLogonResponse::WriteAck)
+        );
+        assert_eq!(
+            parse_logon_answer(LogonCommand::WriteBlock, &[NACK_CODE; 2], &[NACK_CODE; 6]),
+            Ok(RailcomLogonResponse::WriteNack)
+        );
+        assert!(
+            parse_logon_answer(LogonCommand::WriteBlock, &[ACK_1_CODE; 2], &[NACK_CODE; 6])
+                .is_err()
+        );
+        assert!(
+            parse_logon_answer(LogonCommand::WriteBlock, &[ACK_1_CODE; 1], &[ACK_2_CODE; 6])
+                .is_err()
+        );
+        let bytes = [2, 0, 0, 0, 0, 0];
+        let raw = encode_bytes_for_test(bytes);
+        assert!(parse_logon_answer(LogonCommand::WriteBlock, &raw[..2], &raw[2..]).is_err());
+        assert_eq!(
+            parse_logon_answer(LogonCommand::SetDataEnd, &raw[..2], &raw[2..]),
+            Ok(RailcomLogonResponse::Data(LogonCommand::SetDataEnd, bytes))
+        );
     }
 
     #[test]

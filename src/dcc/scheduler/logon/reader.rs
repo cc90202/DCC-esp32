@@ -94,6 +94,7 @@ enum Phase {
 pub(super) struct ReadResult {
     pub(super) info: LocoInfo,
     pub(super) icons_read: bool,
+    pub(super) icon_size: u16,
 }
 
 pub(super) struct Reader {
@@ -179,6 +180,7 @@ impl Reader {
             return Some(ReadResult {
                 info: self.info,
                 icons_read,
+                icon_size: u16::try_from(self.stream.payload.len()).unwrap_or_default(),
             });
         }
         self.icons_pending = false;

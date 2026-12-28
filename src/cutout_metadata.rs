@@ -97,6 +97,8 @@ impl PackedRailcomPacketMetadata {
                 LogonCommand::Assign => 3,
                 LogonCommand::ReadBlock => 4,
                 LogonCommand::GetData => 5,
+                LogonCommand::WriteBlock => 6,
+                LogonCommand::SetDataEnd => 7,
             },
         ))
     }
@@ -109,6 +111,8 @@ impl PackedRailcomPacketMetadata {
             3 => LogonCommand::Assign,
             4 => LogonCommand::ReadBlock,
             5 => LogonCommand::GetData,
+            6 => LogonCommand::WriteBlock,
+            7 => LogonCommand::SetDataEnd,
             _ => unreachable!(),
         }
     }
@@ -229,6 +233,8 @@ mod tests {
             LogonCommand::Assign,
             LogonCommand::ReadBlock,
             LogonCommand::GetData,
+            LogonCommand::WriteBlock,
+            LogonCommand::SetDataEnd,
         ] {
             let packed = PackedRailcomPacketMetadata::from_raw(
                 PackedRailcomPacketMetadata::new(

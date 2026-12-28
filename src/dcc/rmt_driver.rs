@@ -133,8 +133,10 @@ impl SharedPacket {
     }
 }
 
+// The 13-byte WriteBlock adds 18 pulse entries (72 bytes) per slot.
+// Two published slots and the idle buffer therefore add 216 bytes in total.
 const _: () = assert!(
-    size_of::<SharedPacket>() <= 420,
+    size_of::<SharedPacket>() <= 492,
     "shared packet slots must remain within their static memory budget"
 );
 

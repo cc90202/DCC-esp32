@@ -139,6 +139,19 @@ pub enum DccPacket {
         /// Requested data space.
         space: u8,
     },
+    /// SELECT + WriteBlock (§3.3.3). This announces a block but sends no data.
+    WriteBlock {
+        /// Twelve-bit manufacturer identifier.
+        manufacturer_id: u16,
+        /// Manufacturer-assigned identifier.
+        decoder_id: u32,
+        /// Requested data space.
+        space: u8,
+        /// Announced size of the data block, excluding CRC.
+        size: u16,
+    },
+    /// Close or abort an incomplete block write (§3.5).
+    SetDataEnd,
     /// Read six more bytes from the selected decoder (§3.4).
     GetData {
         /// True for START, false for CONT.
@@ -203,9 +216,9 @@ pub enum DccPacket {
 
 /// Maximum number of bytes in an encoded DCC packet, including its checksum.
 ///
-/// RCN-218 `LogonAssign` is the longest packet currently supported. The
-/// standard allows up to 15 bytes, reached only by its `SET_DATA` command.
-pub const DCC_MAX_PACKET_BYTES: usize = 11;
+/// RCN-218 `WriteBlock` is the longest packet currently supported. The
+/// standard allows up to 15 bytes with its `SET_DATA` command.
+pub const DCC_MAX_PACKET_BYTES: usize = 13;
 
 /// RCN-218 §3.6: the two top bits of the assigned address, `11` for an
 /// assignment that leaves the decoder's own address CVs untouched.
@@ -245,6 +258,55 @@ fn select_frame(
         d2,
         d3,
         subcommand,
+        0,
+        0,
+    ])
+}
+
+fn write_block_frame(
+    manufacturer_id: u16,
+    decoder_id: u32,
+    space: u8,
+    size: u16,
+) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    let [mh, ml] = manufacturer_id.to_be_bytes();
+    let [a, b, c, d] = decoder_id.to_be_bytes();
+    let [hi, lo] = size.to_be_bytes();
+    logon_frame([
+        254,
+        0xd0 | (mh & 15),
+        ml,
+        a,
+        b,
+        c,
+        d,
+        0xfc,
+        space,
+        hi,
+        lo,
+        0,
+        0,
+    ])
+}
+
+fn assign_frame(
+    manufacturer_id: u16,
+    decoder_id: u32,
+    address: DccAddress,
+) -> Vec<u8, DCC_MAX_PACKET_BYTES> {
+    let [mh, ml] = manufacturer_id.to_be_bytes();
+    let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
+    let [ah, al] = crate::logon::encode_address(address);
+    logon_frame([
+        254,
+        0xe0 | (mh & 15),
+        ml,
+        d0,
+        d1,
+        d2,
+        d3,
+        LOGON_ASSIGN_TEMPORARY | ah,
+        al,
         0,
         0,
     ])
@@ -291,6 +353,8 @@ impl DccPacket {
             | Self::ProbeReadBlock(_)
             | Self::GetDataStart(_)
             | Self::ReadBlock { .. }
+            | Self::WriteBlock { .. }
+            | Self::SetDataEnd
             | Self::GetData { .. }
             | Self::LogonEnable { .. }
             | Self::LogonSelect { .. }
@@ -318,6 +382,8 @@ impl DccPacket {
             Self::LogonSelect { .. } => LogonCommand::Select,
             Self::LogonAssign { .. } => LogonCommand::Assign,
             Self::ReadBlock { .. } => LogonCommand::ReadBlock,
+            Self::WriteBlock { .. } => LogonCommand::WriteBlock,
+            Self::SetDataEnd => LogonCommand::SetDataEnd,
             Self::GetData { .. } => LogonCommand::GetData,
             Self::ProbeReadBlock(_)
             | Self::GetDataStart(_)
@@ -465,6 +531,13 @@ impl DccPacket {
                 let [a, b, c, d] = decoder_id.to_be_bytes();
                 logon_frame([254, 0xd0 | (mh & 15), ml, a, b, c, d, 0xfe, space, 0, 0])
             }
+            Self::WriteBlock {
+                manufacturer_id,
+                decoder_id,
+                space,
+                size,
+            } => write_block_frame(manufacturer_id, decoder_id, space, size),
+            Self::SetDataEnd => frame([254, 3, 0]),
             Self::LogonSelect {
                 manufacturer_id,
                 decoder_id,
@@ -474,24 +547,7 @@ impl DccPacket {
                 manufacturer_id,
                 decoder_id,
                 address,
-            } => {
-                let [mh, ml] = manufacturer_id.to_be_bytes();
-                let [d0, d1, d2, d3] = decoder_id.to_be_bytes();
-                let [ah, al] = crate::logon::encode_address(address);
-                logon_frame([
-                    254,
-                    0xE0 | (mh & 0x0F),
-                    ml,
-                    d0,
-                    d1,
-                    d2,
-                    d3,
-                    LOGON_ASSIGN_TEMPORARY | ah,
-                    al,
-                    0,
-                    0,
-                ])
-            }
+            } => assign_frame(manufacturer_id, decoder_id, address),
             Self::ServiceModeVerifyByte { cv, value } => {
                 let [high, low, data] = cv_payload(cv.value(), 0b0111_0100, value);
                 frame([high, low, data, 0])

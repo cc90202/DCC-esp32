@@ -4,7 +4,8 @@
 //! Every request must name the device by its IP
 //! address, so a page on another origin cannot drive an update: a foreign
 //! `Origin` or `Host` is refused, and the two writing requests also need the
-//! `X-DCC-OTA: 1` header, which a cross-site form cannot set.
+//! `X-DCC-OTA: 1` header, which a cross-site form cannot set. The decoder
+//! writability check similarly requires `X-DCC-A: 1`.
 //!
 //! [`status_of`] maps each error to the status its response carries.
 
@@ -27,6 +28,8 @@ pub enum Route {
     Icons,
     /// Currently registered DCC-A decoders.
     Locos,
+    /// Check writability for one DCC-A UID.
+    IconCheck,
     /// Bitmap catalogue shared with the OLED.
     Bitmaps,
     /// `GET /update`: the upload page.
@@ -99,6 +102,7 @@ fn parse_route(line: &str) -> Result<Route, RequestError> {
     Ok(match (method, path) {
         ("GET", "/dcc-a") => Route::Icons,
         ("GET", "/dcc-a/locos") => Route::Locos,
+        ("POST", "/dcc-a/check") => Route::IconCheck,
         ("GET", "/dcc-a/bitmaps") => Route::Bitmaps,
         ("GET", "/update") => Route::Page,
         ("GET", "/update/status") => Route::Status,
@@ -114,6 +118,7 @@ struct Headers<'a> {
     host: Option<&'a str>,
     origin: Option<&'a str>,
     token: Option<&'a str>,
+    icon_token: Option<&'a str>,
 }
 
 impl<'a> Headers<'a> {
@@ -134,6 +139,8 @@ impl<'a> Headers<'a> {
                 unique(&mut headers.origin, value)?;
             } else if name.eq_ignore_ascii_case("x-dcc-ota") {
                 unique(&mut headers.token, value)?;
+            } else if name.eq_ignore_ascii_case("x-dcc-a") {
+                unique(&mut headers.icon_token, value)?;
             }
         }
         Ok(headers)
@@ -145,6 +152,7 @@ impl<'a> Headers<'a> {
                 .origin
                 .is_some_and(|o| !o.strip_prefix("http://").is_some_and(|h| authority(h, ip)))
             || (matches!(route, Route::Check | Route::Upload) && self.token != Some("1"))
+            || (route == Route::IconCheck && self.icon_token != Some("1"))
         {
             return Err(RequestError::Foreign);
         }
@@ -174,6 +182,7 @@ fn route_length(route: Route, length: Option<usize>) -> Result<usize, RequestErr
             Route::Page | Route::Status | Route::Icons | Route::Locos | Route::Bitmaps,
             None | Some(0),
         ) => Ok(0),
+        (Route::IconCheck, Some(12)) => Ok(12),
         (Route::Check, Some(HEADER_LEN)) => Ok(HEADER_LEN),
         (Route::Upload, Some(n @ MIN_UPLOAD..=MAX_UPLOAD)) => Ok(n),
         (Route::Upload, Some(..MIN_UPLOAD)) => Err(RequestError::TooShort),
@@ -301,6 +310,13 @@ mod tests {
             ("GET", "/dcc-a", "", Route::Icons, 0),
             ("GET", "/dcc-a/locos", "", Route::Locos, 0),
             ("GET", "/dcc-a/bitmaps", "", Route::Bitmaps, 0),
+            (
+                "POST",
+                "/dcc-a/check",
+                "X-DCC-A: 1\r\nContent-Length: 12\r\n",
+                Route::IconCheck,
+                12,
+            ),
             ("GET", "/update", "", Route::Page, 0),
             ("GET", "/update/status", "", Route::Status, 0),
             (
@@ -327,13 +343,26 @@ mod tests {
         }
     }
     #[test]
-    fn dcc_a_editor_rejects_all_mutating_requests() {
+    fn dcc_a_editor_rejects_unimplemented_writes() {
         for method in ["POST", "PUT", "PATCH", "DELETE"] {
             for path in ["/dcc-a", "/dcc-a/locos", "/dcc-a/bitmaps", "/dcc-a/write"] {
                 let r = request(method, path, "X-DCC-OTA: 1\r\nContent-Length: 0\r\n");
                 assert_eq!(parse(r.as_bytes(), IP), Err(RequestError::Foreign));
             }
         }
+    }
+
+    #[test]
+    fn icon_check_requires_explicit_same_origin_request_and_uid_length() {
+        for headers in [
+            "Content-Length: 12\r\n",
+            "X-DCC-A: 1\r\nContent-Length: 11\r\n",
+            "X-DCC-A: 1\r\nX-DCC-A: 1\r\nContent-Length: 12\r\n",
+            "Origin: http://evil.test\r\nX-DCC-A: 1\r\nContent-Length: 12\r\n",
+        ] {
+            assert!(parse(request("POST", "/dcc-a/check", headers).as_bytes(), IP).is_err());
+        }
+        assert!(parse(request("GET", "/dcc-a/check", "").as_bytes(), IP).is_err());
     }
 
     #[test]
