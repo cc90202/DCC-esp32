@@ -159,6 +159,7 @@ embedded-graphics = "0.8"
 heapless = { workspace = true, features = ["defmt"] }
 dcc-protocol = { workspace = true, features = ["defmt"] }
 dcc-provisioning = { workspace = true, features = ["defmt"] }
+dcc-web          = { workspace = true }
 z21 = { workspace = true, features = ["defmt"] }
 
 esp-rtos = { version = "0.2.0", features = [

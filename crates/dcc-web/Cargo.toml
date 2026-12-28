@@ -11,3 +11,8 @@ workspace = true
 
 [build-dependencies]
 minifier = { version = "0.5.0", default-features = false }
+
+[dev-dependencies]
+dcc-ota = { workspace = true }
+dcc-ota-format = { workspace = true }
+embedded-storage = { workspace = true }

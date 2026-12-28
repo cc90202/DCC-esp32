@@ -8,8 +8,7 @@
 //!   at boot between joining the stored network and opening the access point;
 //! - [`WifiConfigStore`] keeps the credentials and the setup flag in two flash
 //!   sectors through [`embedded_storage::nor_flash::NorFlash`];
-//! - [`http_parser`] reads the requests of the setup page, whose content is in
-//!   [`html`];
+//! - [`http_parser`] reads the requests of the setup page;
 //! - [`dhcp_codec`] answers the DHCP requests of the phone that joins the
 //!   access point, with the addresses in [`net_config`].
 #![cfg_attr(not(test), no_std)]
@@ -19,7 +18,6 @@
 mod boot_decision;
 mod credentials;
 pub mod dhcp_codec;
-pub mod html;
 pub mod http_parser;
 pub mod net_config;
 mod provisioning_policy;

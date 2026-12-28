@@ -46,3 +46,9 @@ mod tests {
         assert!(SETUP_PAGE.contains(r#"name="password" type="password""#));
     }
 }
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod update_contract;
